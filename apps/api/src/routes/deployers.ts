@@ -17,6 +17,7 @@ interface CachedDeployersList {
 let cachedTop: CachedDeployersList | null = null;
 let cachedWorst: CachedDeployersList | null = null;
 let cacheTimestamp = 0;
+let inflightDeployersRequest: Promise<{ top: unknown[]; worst: unknown[] }> | null = null;
 const CACHE_TTL_MS = 10_000;
 
 function invalidateDeployerCache(): void {
@@ -33,40 +34,67 @@ router.get('/', async (req, res, next) => {
       return;
     }
 
-    const [topDeployers, worstDeployers, overview] = await Promise.all([
-      tokenRepo.listTopDeployers(10),
-      tokenRepo.listWorstDeployers(10),
-      tokenRepo.getDeployerOverview(),
-    ]);
+    // Coalesce concurrent cache-miss requests into one DB fetch.
+    if (!inflightDeployersRequest) {
+      inflightDeployersRequest = (async () => {
+        try {
+          const [topDeployers, worstDeployers, overview] = await Promise.all([
+            tokenRepo.listTopDeployers(10),
+            tokenRepo.listWorstDeployers(10),
+            tokenRepo.getDeployerOverview(),
+          ]);
 
-    const format = (d: {
-      wallet: string;
-      tokensCreated: number;
-      reputationScore: number;
-      reputationGrade: string;
-      avgRiskScore: number | null;
-      avgMetadataConfidence: number;
-      avgB20Confidence: number;
-      firstSeen: Date | null;
-      lastSeen: Date | null;
-    }) => ({
-      wallet: d.wallet,
-      tokensCreated: d.tokensCreated,
-      reputationScore: d.reputationScore,
-      reputationGrade: d.reputationGrade,
-      avgRiskScore: d.avgRiskScore,
-      avgMetadataConfidence: Math.round(d.avgMetadataConfidence),
-      avgB20Confidence: Math.round(d.avgB20Confidence),
-      firstSeen: d.firstSeen?.toISOString() ?? null,
-      lastSeen: d.lastSeen?.toISOString() ?? null,
-    });
+          const format = (d: {
+            wallet: string;
+            tokensCreated: number;
+            reputationScore: number;
+            reputationGrade: string;
+            avgRiskScore: number | null;
+            avgMetadataConfidence: number;
+            avgB20Confidence: number;
+            firstSeen: Date | null;
+            lastSeen: Date | null;
+          }) => ({
+            wallet: d.wallet,
+            tokensCreated: d.tokensCreated,
+            reputationScore: d.reputationScore,
+            reputationGrade: d.reputationGrade,
+            avgRiskScore: d.avgRiskScore,
+            avgMetadataConfidence: Math.round(d.avgMetadataConfidence),
+            avgB20Confidence: Math.round(d.avgB20Confidence),
+            firstSeen: d.firstSeen?.toISOString() ?? null,
+            lastSeen: d.lastSeen?.toISOString() ?? null,
+          });
 
-    const topData = topDeployers.map(format);
-    const worstData = worstDeployers.map(format);
+          const topData = topDeployers.map(format);
+          const worstData = worstDeployers.map(format);
+          const ts = Date.now();
 
-    cachedTop = { data: topData, timestamp: now };
-    cachedWorst = { data: worstData, timestamp: now };
-    cacheTimestamp = now;
+          cachedTop = { data: topData, timestamp: ts };
+          cachedWorst = { data: worstData, timestamp: ts };
+          cacheTimestamp = ts;
+
+          return {
+            top: topData,
+            worst: worstData,
+            overview,
+          };
+        } finally {
+          inflightDeployersRequest = null;
+        }
+      })();
+    }
+
+    const result = await inflightDeployersRequest;
+    const {
+      top: topData,
+      worst: worstData,
+      overview,
+    } = result as {
+      top: unknown[];
+      worst: unknown[];
+      overview: Awaited<ReturnType<typeof tokenRepo.getDeployerOverview>>;
+    };
 
     res.json({
       top: topData,
@@ -100,7 +128,7 @@ router.get('/:address', async (req, res, next) => {
       return;
     }
 
-    const stats = await tokenRepo.computeDeployerAnalytics(deployer, parsedChain);
+    const stats = await tokenRepo.computeDeployerAnalytics(deployer, { chain: parsedChain });
     const reputation = calculateDeployerReputation({
       totalTokens: stats.tokensCreated,
       lowRiskTokens: stats.lowRiskTokens,

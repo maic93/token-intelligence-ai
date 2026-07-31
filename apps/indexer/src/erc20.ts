@@ -20,32 +20,33 @@ export async function detectErc20(
   const [symbolResult, decimalsResult, nameResult, supplyResult] = await Promise.allSettled([
     rpc.ethCall(contractAddress, SELECTOR_SYMBOL),
     rpc.ethCall(contractAddress, SELECTOR_DECIMALS),
+    // name() and totalSupply() are optional signals: a transient RPC failure must not
+    // permanently drop a valid ERC-20.  We treat a rejection exactly like the node
+    // returning '0x' (absent / undecodable) and apply the existing confidence penalty.
     rpc.ethCall(contractAddress, SELECTOR_NAME, { retry: false }),
     rpc.ethCall(contractAddress, SELECTOR_TOTAL_SUPPLY, { retry: false }),
   ]);
 
+  // symbol() and decimals() are the two true ERC-20 requirements.
+  // After MAX_ATTEMPTS retries, a persistent failure means this is not an ERC-20.
   if (symbolResult.status === 'rejected') {
     return { metadata: null, metadataConfidence: 0, reason: 'symbol() call failed' };
   }
   if (decimalsResult.status === 'rejected') {
     return { metadata: null, metadataConfidence: 0, reason: 'decimals() call failed' };
   }
-  if (nameResult.status === 'rejected') {
-    return { metadata: null, metadataConfidence: 0, reason: 'name() call failed' };
-  }
-  if (supplyResult.status === 'rejected') {
-    return { metadata: null, metadataConfidence: 0, reason: 'totalSupply() call failed' };
-  }
 
   const symbolRaw = symbolResult.value;
   const decimalsRaw = decimalsResult.value;
-  const nameRaw = nameResult.value;
-  const supplyRaw = supplyResult.value;
+  // A rejected name() or totalSupply() is treated as null — same as the node
+  // returning empty bytes.  The confidence score is already penalised for absence.
+  const nameRaw = nameResult.status === 'fulfilled' ? nameResult.value : null;
+  const supplyRaw = supplyResult.status === 'fulfilled' ? supplyResult.value : null;
 
   const symbol = decodeBytes32OrAbiString(symbolRaw);
   const decimals = decodeUint8FromAbi(decimalsRaw);
-  const name = decodeBytes32OrAbiString(nameRaw);
-  const totalSupplyParsed = decodeUint256FromAbi(supplyRaw);
+  const name = nameRaw !== null ? decodeBytes32OrAbiString(nameRaw) : null;
+  const totalSupplyParsed = supplyRaw !== null ? decodeUint256FromAbi(supplyRaw) : 0n;
 
   if (symbol === null) {
     return { metadata: null, metadataConfidence: 0, reason: 'invalid ABI in symbol' };
@@ -71,6 +72,7 @@ export async function detectErc20(
       symbolRaw.length === 66 &&
       symbolRaw !== '0x0000000000000000000000000000000000000000000000000000000000000000',
     hasNameValue:
+      nameRaw !== null &&
       nameRaw !== '0x0000000000000000000000000000000000000000000000000000000000000020' &&
       nameRaw !== '0x' &&
       nameRaw !== '0x0000000000000000000000000000000000000000000000000000000000000000',

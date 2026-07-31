@@ -6,6 +6,7 @@ import {
   SmartMoneyRepository,
   FundingRepository,
   SignalRepository,
+  WalletGraphRepository,
 } from '@token-intelligence-ai/database';
 import type { Logger } from '@token-intelligence-ai/shared';
 import type { ChainConfig } from '@token-intelligence-ai/blockchain';
@@ -19,14 +20,15 @@ import {
   analyzeFunding,
   buildFundingGraph,
   SignalEngine,
+  findRecursiveFunding,
+  findFundingClusters,
+  findCircularFunding,
 } from '@token-intelligence-ai/analysis';
 
 import type { RpcClient, RpcTransaction } from './rpc.js';
 import { detectErc20 } from './erc20.js';
 import { validateTokenMetadata } from './erc20-validator.js';
 import { publishWatchEvent } from './watch-publisher.js';
-
-const SHORT_INPUT_LENGTH = 10;
 
 export class BlockProcessor {
   constructor(
@@ -39,12 +41,18 @@ export class BlockProcessor {
     private readonly smartMoneyRepo: SmartMoneyRepository,
     private readonly fundingRepo: FundingRepository,
     private readonly signalRepo: SignalRepository,
+    private readonly walletGraphRepo: WalletGraphRepository,
     private readonly log: Logger,
   ) {}
 
-  private canCreateContract(tx: RpcTransaction): boolean {
-    if (tx.to === null) return true;
-    if (tx.input.length > SHORT_INPUT_LENGTH) return false;
+  private canCreateContract(_tx: RpcTransaction): boolean {
+    // We now pass ALL transactions through receipt fetching and gate purely on
+    // receipt.contractAddress being non-null.  The previous filter only caught
+    // standard CREATE (tx.to === null) and missed CREATE2 factory deployments
+    // (tx.to = factory address, receipt.contractAddress = new token), which
+    // account for the majority of real-world token launches (pump.fun etc.).
+    // The receipt fetch cost is bounded by MAX_RECEIPT_CONCURRENCY (8) and is
+    // the authoritative source of truth for whether a contract was created.
     return true;
   }
 
@@ -150,77 +158,39 @@ export class BlockProcessor {
       deployer: tx.from.toLowerCase(),
       metadataConfidence,
       blockTimestamp,
-      getDeployerB20Count: async () => this.tokenRepo.getDeployerB20Count(tx.from.toLowerCase()),
     });
 
     const deployer = tx.from.toLowerCase();
 
-    const existingTokens = await this.tokenRepo.getTokensByDeployer(deployer);
-    const allTokens = existingTokens.length;
-    const existingLow = 0;
-    const existingMedium = 0;
-    const existingHigh = 0;
-    const existingTotalRisk = 0;
-    const existingRiskCount = 0;
-    const existingNames = new Set<string>();
-    const existingSymbols = new Set<string>();
-    const existingNameCount = new Map<string, number>();
-    const existingSymCount = new Map<string, number>();
+    // Reputation is intentionally aggregated cross-chain: a deployer's history on
+    // Base carries into Robinhood Chain and vice-versa.  To scope to the current
+    // chain only, add `chain: this.chain.name` to the options below.
+    const metrics = await this.tokenRepo.computeDeployerAnalytics(deployer, {
+      incomingName: result.metadata.name,
+      incomingSymbol: result.metadata.symbol,
+      incomingMetadataConfidence: metadataConfidence,
+      incomingB20Confidence: b20Classification.confidence,
+    });
 
-    for (const t of existingTokens) {
-      existingNames.add(t.name.toLowerCase());
-      existingSymbols.add(t.symbol.toLowerCase());
-      existingNameCount.set(
-        t.name.toLowerCase(),
-        (existingNameCount.get(t.name.toLowerCase()) ?? 0) + 1,
-      );
-      existingSymCount.set(
-        t.symbol.toLowerCase(),
-        (existingSymCount.get(t.symbol.toLowerCase()) ?? 0) + 1,
-      );
-    }
-
-    const newMetadataConfSum =
-      existingTokens.reduce((s, t) => s + t.metadataConfidence, 0) + metadataConfidence;
-    const newB20ConfSum =
-      existingTokens.reduce((s, t) => s + t.b20Confidence, 0) + b20Classification.confidence;
-
-    const firstDeployment =
-      existingTokens.length > 0
-        ? existingTokens.reduce(
-            (earliest, t) => (t.blockTimestamp < earliest ? t.blockTimestamp : earliest),
-            existingTokens[0].blockTimestamp,
-          )
-        : blockTimestamp;
+    // metrics.tokensCreated reflects historical tokens only; the incoming token is
+    // not yet in the DB. All aggregate fields (avgMetadataConfidence, uniqueNames,
+    // duplicateNames, etc.) already account for the incoming token via the options above.
+    const firstDeployment = metrics.firstSeen ?? blockTimestamp;
     const spanMs = blockTimestamp.getTime() - firstDeployment.getTime();
     const deploymentSpanDays = spanMs / (1000 * 60 * 60 * 24);
 
-    const newUniqueNames =
-      existingNames.size + (existingNames.has(result.metadata.name.toLowerCase()) ? 0 : 1);
-    const newUniqueSymbols =
-      existingSymbols.size + (existingSymbols.has(result.metadata.symbol.toLowerCase()) ? 0 : 1);
-    let newDupNames = 0;
-    for (const c of existingNameCount.values()) {
-      if (c > 1) newDupNames += c - 1;
-    }
-    let newDupSyms = 0;
-    for (const c of existingSymCount.values()) {
-      if (c > 1) newDupSyms += c - 1;
-    }
-
     const repMetrics = {
-      totalTokens: allTokens + 1,
-      lowRiskTokens: existingLow,
-      mediumRiskTokens: existingMedium,
-      highRiskTokens: existingHigh,
-      avgRiskScore:
-        existingRiskCount > 0 ? Math.round(existingTotalRisk / existingRiskCount) : null,
-      avgMetadataConfidence: Math.round(newMetadataConfSum / (allTokens + 1)),
-      avgB20Confidence: Math.round(newB20ConfSum / (allTokens + 1)),
-      uniqueNames: newUniqueNames,
-      uniqueSymbols: newUniqueSymbols,
-      duplicateNames: newDupNames,
-      duplicateSymbols: newDupSyms,
+      totalTokens: metrics.tokensCreated + 1,
+      lowRiskTokens: metrics.lowRiskTokens,
+      mediumRiskTokens: metrics.mediumRiskTokens,
+      highRiskTokens: metrics.highRiskTokens,
+      avgRiskScore: metrics.avgRiskScore,
+      avgMetadataConfidence: metrics.avgMetadataConfidence,
+      avgB20Confidence: metrics.avgB20Confidence,
+      uniqueNames: metrics.uniqueNames,
+      uniqueSymbols: metrics.uniqueSymbols,
+      duplicateNames: metrics.duplicateNames,
+      duplicateSymbols: metrics.duplicateSymbols,
       deploymentSpanDays,
     };
 
@@ -291,8 +261,12 @@ export class BlockProcessor {
       },
     );
 
+    // ── Stage: risk analysis ─────────────────────────────────────────────────
+    // analyze() makes several eth_call RPCs.  A failure here should not prevent
+    // the token from receiving AI classification, trend contribution, or a signal.
+    let analysisResult: Awaited<ReturnType<typeof analyze>> | null = null;
     try {
-      const analysisResult = await analyze(token, {
+      analysisResult = await analyze(token, {
         currentBlockNumber: blockNumber,
         rpc: {
           ethCall: (to: string, data: string) => this.rpc.ethCall(to, data),
@@ -308,102 +282,101 @@ export class BlockProcessor {
         riskLevel: analysisResult.riskLevel,
       });
       await this.analysisRepo.createAnalysis(token.id, analysisResult);
+    } catch (error) {
+      this.log.error('STAGE:risk analysis failed', { contractAddress, error: String(error) });
+    }
 
-      const intelligence = analyzeToken({
-        name: result.metadata.name,
-        symbol: result.metadata.symbol,
-        riskScore: analysisResult.riskScore,
-        riskLevel: analysisResult.riskLevel,
-        metadataConfidence,
-        isB20: b20Classification.isB20,
-        b20Confidence: b20Classification.confidence,
-        deployerReputation: repResult.score,
-        deployerGrade: repResult.grade,
-        totalSupply: result.metadata.totalSupply,
-        decimals: result.metadata.decimals,
-      });
+    // ── Stage: AI classification ─────────────────────────────────────────────
+    // analyzeToken() is pure (no I/O).  updateToken() is a simple DB write.
+    // We run this regardless of whether risk analysis succeeded so the token
+    // receives at least an AI category even if the risk score is missing.
+    const intelligence = analyzeToken({
+      name: result.metadata.name,
+      symbol: result.metadata.symbol,
+      riskScore: analysisResult?.riskScore ?? 0,
+      riskLevel: analysisResult?.riskLevel ?? 'UNKNOWN',
+      metadataConfidence,
+      isB20: b20Classification.isB20,
+      b20Confidence: b20Classification.confidence,
+      deployerReputation: repResult.score,
+      deployerGrade: repResult.grade,
+      totalSupply: result.metadata.totalSupply,
+      decimals: result.metadata.decimals,
+    });
 
-      this.log.info('STAGE:AI analysis complete', {
-        contract: contractAddress,
-        category: intelligence.category,
-        recommendation: intelligence.recommendation,
-        confidence: intelligence.confidence,
-      });
-
+    try {
       await this.tokenRepo.updateToken(token.id, {
         aiCategory: intelligence.category,
         aiRecommendation: intelligence.recommendation,
         aiConfidence: Math.round(intelligence.confidence),
         aiSummary: intelligence.summary,
       });
-
-      this.log.info('STAGE:updateToken AI fields success', { contract: contractAddress });
-
-      if (analysisResult.riskLevel === 'HIGH' || analysisResult.riskLevel === 'CRITICAL') {
-        await this.tokenRepo
-          .upsertDeployerAnalytics(deployer, repResult.score, repResult.grade)
-          .catch((error) => {
-            this.log.error('Failed to update deployer analytics after high risk', {
-              contractAddress,
-              deployer,
-              error: String(error),
-            });
-          });
-
-        publishWatchEvent(
-          token.id,
-          'HIGH_RISK',
-          `${result.metadata.name} (${result.metadata.symbol}) flagged as ${analysisResult.riskLevel} risk (score: ${analysisResult.riskScore}/100)`,
-          {
-            chain: this.chain.name,
-            contractAddress,
-            riskScore: analysisResult.riskScore,
-            riskLevel: analysisResult.riskLevel,
-          },
-        );
-      }
-
-      await this.recomputeWalletProfile(deployer, blockTimestamp);
-
-      await this.recomputeSmartMoneyProfile(deployer);
-
-      await this.recomputeFundingProfile(deployer, blockNumber);
-
-      await this.updateTrends({
-        chain: this.chain.name,
-        deployer,
-        aiCategory: intelligence.category,
-        riskScore: analysisResult.riskScore,
-        riskLevel: analysisResult.riskLevel,
-        metadataConfidence,
-        aiConfidence: Math.round(intelligence.confidence),
-        deployerReputation: repResult.score,
-        discoveredAt: blockTimestamp,
-        isB20: b20Classification.isB20,
-      });
-
-      await this.generateTokenSignal(token.id, deployer, {
-        chain: this.chain.name,
-        contractAddress,
-        name: result.metadata.name,
-        symbol: result.metadata.symbol,
-        riskScore: analysisResult.riskScore,
-        riskLevel: analysisResult.riskLevel,
-        metadataConfidence,
-        aiConfidence: Math.round(intelligence.confidence),
-        aiCategory: intelligence.category,
-        aiRecommendation: intelligence.recommendation,
-        isB20: b20Classification.isB20,
-        deployerReputation: repResult.score,
-        deployerGrade: repResult.grade,
-        blockTimestamp,
+      this.log.info('STAGE:AI classification complete', {
+        contract: contractAddress,
+        category: intelligence.category,
+        recommendation: intelligence.recommendation,
+        confidence: intelligence.confidence,
       });
     } catch (error) {
-      this.log.error('Analysis failed', {
+      this.log.error('STAGE:AI classification write failed', {
         contractAddress,
         error: String(error),
       });
     }
+
+    if (
+      analysisResult &&
+      (analysisResult.riskLevel === 'HIGH' || analysisResult.riskLevel === 'CRITICAL')
+    ) {
+      publishWatchEvent(
+        token.id,
+        'HIGH_RISK',
+        `${result.metadata.name} (${result.metadata.symbol}) flagged as ${analysisResult.riskLevel} risk (score: ${analysisResult.riskScore}/100)`,
+        {
+          chain: this.chain.name,
+          contractAddress,
+          riskScore: analysisResult.riskScore,
+          riskLevel: analysisResult.riskLevel,
+        },
+      );
+    }
+
+    // ── Stages: profiles, trends, signal ────────────────────────────────────
+    // Each of these already has internal try/catch, so a failure in one does
+    // not prevent the others from running.
+    await this.recomputeWalletAndSmartMoneyProfiles(deployer, blockTimestamp);
+
+    await this.recomputeFundingProfile(deployer, blockNumber);
+
+    await this.updateTrends({
+      chain: this.chain.name,
+      deployer,
+      aiCategory: intelligence.category,
+      riskScore: analysisResult?.riskScore ?? 0,
+      riskLevel: analysisResult?.riskLevel ?? 'UNKNOWN',
+      metadataConfidence,
+      aiConfidence: Math.round(intelligence.confidence),
+      deployerReputation: repResult.score,
+      discoveredAt: blockTimestamp,
+      isB20: b20Classification.isB20,
+    });
+
+    await this.generateTokenSignal(token.id, deployer, {
+      chain: this.chain.name,
+      contractAddress,
+      name: result.metadata.name,
+      symbol: result.metadata.symbol,
+      riskScore: analysisResult?.riskScore ?? 0,
+      riskLevel: analysisResult?.riskLevel ?? 'UNKNOWN',
+      metadataConfidence,
+      aiConfidence: Math.round(intelligence.confidence),
+      aiCategory: intelligence.category,
+      aiRecommendation: intelligence.recommendation,
+      isB20: b20Classification.isB20,
+      deployerReputation: repResult.score,
+      deployerGrade: repResult.grade,
+      blockTimestamp,
+    });
   }
 
   private async updateTrends(input: {
@@ -423,31 +396,40 @@ export class BlockProcessor {
       const periods = ['hourly', 'daily', 'weekly'] as const;
 
       for (const period of periods) {
-        await this.trendRepo.upsertSnapshot(period, input.discoveredAt, {
+        await this.trendRepo.upsertSnapshot(period, input.discoveredAt, input.deployer, {
           tokensIndexed: 1,
           highRiskTokens: isHighRisk ? 1 : 0,
           averageRisk: input.riskScore,
           averageMetadataConfidence: input.metadataConfidence,
           averageAIConfidence: input.aiConfidence,
-          uniqueDeployers: 1,
           totalDeployments: 1,
         });
 
-        await this.trendRepo.upsertCategoryTrend(input.aiCategory, period, input.discoveredAt, {
-          tokensIndexed: 1,
-          averageRisk: input.riskScore,
-          averageConfidence: input.aiConfidence,
-          uniqueDeployers: 1,
-        });
+        await this.trendRepo.upsertCategoryTrend(
+          input.aiCategory,
+          period,
+          input.discoveredAt,
+          input.deployer,
+          {
+            tokensIndexed: 1,
+            averageRisk: input.riskScore,
+            averageConfidence: input.aiConfidence,
+          },
+        );
 
-        await this.trendRepo.upsertChainTrend(input.chain, period, input.discoveredAt, {
-          tokensIndexed: 1,
-          averageRisk: input.riskScore,
-          averageMetadataConfidence: input.metadataConfidence,
-          averageAIConfidence: input.aiConfidence,
-          averageDeployerReputation: input.deployerReputation,
-          uniqueDeployers: 1,
-        });
+        await this.trendRepo.upsertChainTrend(
+          input.chain,
+          period,
+          input.discoveredAt,
+          input.deployer,
+          {
+            tokensIndexed: 1,
+            averageRisk: input.riskScore,
+            averageMetadataConfidence: input.metadataConfidence,
+            averageAIConfidence: input.aiConfidence,
+            averageDeployerReputation: input.deployerReputation,
+          },
+        );
 
         await this.trendRepo.upsertDeployerTrend(input.deployer, period, input.discoveredAt, {
           tokensIndexed: 1,
@@ -465,32 +447,45 @@ export class BlockProcessor {
     }
   }
 
-  private async recomputeWalletProfile(deployer: string, blockTimestamp: Date): Promise<void> {
+  private async recomputeWalletAndSmartMoneyProfiles(
+    deployer: string,
+    blockTimestamp: Date,
+  ): Promise<void> {
+    // Single shared fetch for both wallet profile and smart money profile.
+    // Previously two separate methods each called getTokensByDeployer and
+    // getAnalysesByTokenIds independently — 4 DB round trips for identical data.
     try {
       const tokens = await this.tokenRepo.getTokensByDeployer(deployer);
 
-      const totalRiskScores: number[] = [];
       let highRisk = 0;
       let successful = 0;
+      let failed = 0;
       let totalMetaConf = 0;
       let totalAiConf = 0;
       let b20Count = 0;
+      const chains = new Set<string>();
+      const holdTimes: number[] = [];
 
       for (const t of tokens) {
         totalMetaConf += t.metadataConfidence;
         totalAiConf += t.aiConfidence;
         if (t.isB20) b20Count++;
+        chains.add(t.chain);
+        const ageDays = (Date.now() - t.discoveredAt.getTime()) / (1000 * 60 * 60 * 24);
+        if (ageDays > 0) holdTimes.push(ageDays);
       }
 
       const analyses = await this.analysisRepo.getAnalysesByTokenIds(tokens.map((t) => t.id));
       const analysisMap = new Map(analyses.map((a) => [a.tokenId, a]));
 
+      const totalRiskScores: number[] = [];
       for (const t of tokens) {
         const analysis = analysisMap.get(t.id);
         if (analysis) {
           totalRiskScores.push(analysis.riskScore);
           if (analysis.riskLevel === 'HIGH' || analysis.riskLevel === 'CRITICAL') highRisk++;
           if (analysis.riskLevel === 'LOW' || analysis.riskLevel === 'SAFE') successful++;
+          else if (analysis.riskLevel === 'HIGH' || analysis.riskLevel === 'CRITICAL') failed++;
         }
       }
 
@@ -505,117 +500,68 @@ export class BlockProcessor {
       const walletAgeDays = Math.round((Date.now() - firstSeen.getTime()) / (1000 * 60 * 60 * 24));
       const spanMs = lastSeen.getTime() - firstSeen.getTime();
       const deploymentSpanDays = spanMs / (1000 * 60 * 60 * 24);
+      const averageRisk =
+        totalRiskScores.length > 0
+          ? Math.round(totalRiskScores.reduce((a, b) => a + b, 0) / totalRiskScores.length)
+          : null;
+      const avgMetaConf = tokens.length > 0 ? totalMetaConf / tokens.length : 0;
+      const avgAiConf = tokens.length > 0 ? totalAiConf / tokens.length : 0;
 
-      const metrics: import('@token-intelligence-ai/analysis').WalletMetrics = {
+      // ── Wallet profile ──────────────────────────────────────────────────
+      const walletMetrics: import('@token-intelligence-ai/analysis').WalletMetrics = {
         totalDeployments: tokens.length,
         successfulTokens: successful,
         highRiskTokens: highRisk,
         b20Tokens: b20Count,
-        averageRisk:
-          totalRiskScores.length > 0
-            ? Math.round(totalRiskScores.reduce((a, b) => a + b, 0) / totalRiskScores.length)
-            : null,
-        averageMetadataConfidence: tokens.length > 0 ? totalMetaConf / tokens.length : 0,
-        averageAiConfidence: tokens.length > 0 ? totalAiConf / tokens.length : 0,
+        averageRisk,
+        averageMetadataConfidence: avgMetaConf,
+        averageAiConfidence: avgAiConf,
         walletAgeDays,
         deploymentSpanDays,
       };
 
-      const analysis = analyzeWallet(deployer, metrics, firstSeen, lastSeen);
+      const walletAnalysis = analyzeWallet(deployer, walletMetrics, firstSeen, lastSeen);
 
       await this.walletRepo.updateWallet(deployer, {
-        walletAgeDays: analysis.walletAgeDays,
+        walletAgeDays: walletAnalysis.walletAgeDays,
         firstSeen,
         lastSeen,
-        totalDeployments: analysis.totalDeployments,
-        successfulTokens: analysis.successfulTokens,
-        highRiskTokens: analysis.highRiskTokens,
-        b20Tokens: analysis.b20Tokens,
-        averageRisk: analysis.averageRisk,
-        averageMetadataConfidence: analysis.averageMetadataConfidence,
-        averageAiConfidence: analysis.averageAiConfidence,
-        reputation: analysis.reputation,
-        grade: analysis.grade,
-        labels: analysis.labels,
-        summary: analysis.summary,
+        totalDeployments: walletAnalysis.totalDeployments,
+        successfulTokens: walletAnalysis.successfulTokens,
+        highRiskTokens: walletAnalysis.highRiskTokens,
+        b20Tokens: walletAnalysis.b20Tokens,
+        averageRisk: walletAnalysis.averageRisk,
+        averageMetadataConfidence: walletAnalysis.averageMetadataConfidence,
+        averageAiConfidence: walletAnalysis.averageAiConfidence,
+        reputation: walletAnalysis.reputation,
+        grade: walletAnalysis.grade,
+        labels: walletAnalysis.labels,
+        summary: walletAnalysis.summary,
       });
 
       this.log.info('Wallet profile updated', {
         deployer,
-        reputation: analysis.reputation,
-        grade: analysis.grade,
+        reputation: walletAnalysis.reputation,
+        grade: walletAnalysis.grade,
       });
-    } catch (error) {
-      this.log.error('Failed to recompute wallet profile', { deployer, error: String(error) });
-    }
-  }
 
-  private async recomputeSmartMoneyProfile(deployer: string): Promise<void> {
-    try {
-      const tokens = await this.tokenRepo.getTokensByDeployer(deployer);
+      // ── Smart money profile ─────────────────────────────────────────────
       if (tokens.length === 0) return;
-
-      const analyses = await this.analysisRepo.getAnalysesByTokenIds(tokens.map((t) => t.id));
-      const analysisMap = new Map(analyses.map((a) => [a.tokenId, a]));
-
-      let successful = 0;
-      let failed = 0;
-      let highRisk = 0;
-      let totalRisk = 0;
-      let riskCount = 0;
-      let totalMetaConf = 0;
-      let totalAiConf = 0;
-      let b20Count = 0;
-      const chains = new Set<string>();
-      const holdTimes: number[] = [];
-
-      for (const t of tokens) {
-        totalMetaConf += t.metadataConfidence;
-        totalAiConf += t.aiConfidence;
-        if (t.isB20) b20Count++;
-        chains.add(t.chain);
-
-        const analysis = analysisMap.get(t.id);
-        if (analysis) {
-          totalRisk += analysis.riskScore;
-          riskCount++;
-          if (analysis.riskLevel === 'LOW' || analysis.riskLevel === 'SAFE') successful++;
-          else failed++;
-          if (analysis.riskLevel === 'HIGH' || analysis.riskLevel === 'CRITICAL') highRisk++;
-        }
-
-        const now = Date.now();
-        const deployedMs = t.discoveredAt.getTime();
-        const ageDays = (now - deployedMs) / (1000 * 60 * 60 * 24);
-        if (ageDays > 0) holdTimes.push(ageDays);
-      }
-
-      const firstSeen = tokens.reduce(
-        (earliest, t) => (t.discoveredAt < earliest ? t.discoveredAt : earliest),
-        tokens[0].discoveredAt,
-      );
-      const lastSeen = tokens.reduce(
-        (latest, t) => (t.discoveredAt > latest ? t.discoveredAt : latest),
-        tokens[0].discoveredAt,
-      );
-      const walletAgeDays = Math.round((Date.now() - firstSeen.getTime()) / (1000 * 60 * 60 * 24));
-      const spanMs = lastSeen.getTime() - firstSeen.getTime();
-      const deploymentSpanDays = spanMs / (1000 * 60 * 60 * 24);
 
       const avgHoldTimeDays =
         holdTimes.length > 0
           ? Math.round((holdTimes.reduce((a, b) => a + b, 0) / holdTimes.length) * 100) / 100
           : null;
 
-      const result = calculateSmartMoneyScore({
+      const smResult = calculateSmartMoneyScore({
         wallet: deployer,
         tokensCreated: tokens.length,
         successfulTokens: successful,
         failedTokens: failed,
         highRiskTokens: highRisk,
-        averageRisk: riskCount > 0 ? Math.round(totalRisk / riskCount) : null,
-        averageMetadataConfidence: tokens.length > 0 ? totalMetaConf / tokens.length : 0,
-        averageAIConfidence: tokens.length > 0 ? totalAiConf / tokens.length : 0,
+        averageRisk,
+        averageMetadataConfidence: avgMetaConf,
+        averageAIConfidence: avgAiConf,
         reputation: 50,
         walletAgeDays,
         deploymentSpanDays,
@@ -626,29 +572,32 @@ export class BlockProcessor {
       });
 
       await this.smartMoneyRepo.upsertProfile(deployer, {
-        score: result.score,
-        grade: result.grade,
+        score: smResult.score,
+        grade: smResult.grade,
         firstSeen,
         lastSeen,
         tokensCreated: tokens.length,
-        averageRisk: riskCount > 0 ? totalRisk / riskCount : null,
-        averageMetadataConfidence: tokens.length > 0 ? totalMetaConf / tokens.length : 0,
-        averageAIConfidence: tokens.length > 0 ? totalAiConf / tokens.length : 0,
+        averageRisk,
+        averageMetadataConfidence: avgMetaConf,
+        averageAIConfidence: avgAiConf,
         successfulTokens: successful,
         failedTokens: failed,
         averageHoldTimeDays: avgHoldTimeDays,
-        winRate: result.winRate,
-        labels: result.labels,
-        summary: result.summary,
+        winRate: smResult.winRate,
+        labels: smResult.labels,
+        summary: smResult.summary,
       });
 
       this.log.info('Smart money profile updated', {
         deployer,
-        score: result.score,
-        grade: result.grade,
+        score: smResult.score,
+        grade: smResult.grade,
       });
     } catch (error) {
-      this.log.error('Failed to recompute smart money profile', { deployer, error: String(error) });
+      this.log.error('Failed to recompute wallet/smart money profiles', {
+        deployer,
+        error: String(error),
+      });
     }
   }
 
@@ -659,7 +608,30 @@ export class BlockProcessor {
 
       const deployerBlockTimestamp = tokens[0].blockTimestamp;
 
-      const incomingTxs = await this.rpc.getInboundTransfers(deployer, 0n, currentBlock);
+      // Skip the trace_filter RPC call when we already have a confirmed funding source.
+      // Funding is a one-time historical fact (who funded the wallet before it deployed).
+      // Re-fetching from block 0 on every new token from the same deployer is extremely
+      // expensive and always returns the same answer once a funder is found.
+      const existingProfile = await this.fundingRepo.getFundingProfile(deployer);
+      if (existingProfile?.fundedBy) {
+        this.log.info('Funding profile already known, skipping trace_filter', {
+          deployer,
+          source: existingProfile.fundingSourceType,
+        });
+        return;
+      }
+
+      // Bound the lookback: only scan blocks from a reasonable window before the
+      // earliest known deployment to avoid scanning chain history unnecessarily.
+      const earliestToken = tokens.reduce(
+        (min, t) => (t.blockNumber < min ? t.blockNumber : min),
+        tokens[0].blockNumber,
+      );
+      // Look back at most 50,000 blocks (~7 days on Base/Robinhood) before first deploy.
+      const LOOKBACK_BLOCKS = 50_000n;
+      const fromBlock = earliestToken > LOOKBACK_BLOCKS ? earliestToken - LOOKBACK_BLOCKS : 0n;
+
+      const incomingTxs = await this.rpc.getInboundTransfers(deployer, fromBlock, currentBlock);
       const fundingResult = analyzeFunding(
         {
           deployer,
@@ -671,11 +643,10 @@ export class BlockProcessor {
         incomingTxs,
       );
 
-      const fromBlock = fundingResult.fundingBlock ? BigInt(fundingResult.fundingBlock) : null;
       await this.fundingRepo.upsertFundingProfile(deployer, {
         fundedBy: fundingResult.fundedBy,
         fundingTxHash: fundingResult.fundingTxHash,
-        fundingBlock: fromBlock,
+        fundingBlock: fundingResult.fundingBlock ? BigInt(fundingResult.fundingBlock) : null,
         fundingTimestamp: fundingResult.fundingTimestamp,
         fundingAmount: fundingResult.fundingAmount,
         fundingCurrency: 'ETH',
@@ -749,6 +720,27 @@ export class BlockProcessor {
       const smScore = smartMoneyProfile?.score ?? null;
       const smGrade = smartMoneyProfile?.grade ?? null;
 
+      // Compute wallet graph signals. These are cheap reads against already-persisted
+      // WalletEdge rows — no new RPC calls. We resolve them in parallel.
+      const [fundingTree, fundingClusters, circularFunding] = await Promise.all([
+        findRecursiveFunding(this.walletGraphRepo, deployer, 3),
+        findFundingClusters(this.walletGraphRepo, [deployer]),
+        findCircularFunding(this.walletGraphRepo),
+      ]);
+
+      const graphRecursiveFundingDepth =
+        fundingTree.chain.length > 0 ? fundingTree.chain.length : null;
+      const deployerCluster = fundingClusters.find((c) =>
+        c.members.some((m) => m.wallet === deployer),
+      );
+      const graphClusterSize = deployerCluster?.size ?? null;
+      const graphClusterScore = deployerCluster?.avgScore ?? null;
+      const graphHasCircularFunding = circularFunding.some((c) => c.wallet === deployer);
+      // Shared deployers: count wallets in the same cluster that also deployed tokens.
+      const graphSharedDeployers = deployerCluster
+        ? deployerCluster.members.filter((m) => m.wallet !== deployer).length
+        : 0;
+
       const engine = new SignalEngine();
       const signalInput = {
         tokenId,
@@ -779,12 +771,12 @@ export class BlockProcessor {
         walletSuccessfulTokens: walletProfile?.successfulTokens ?? 0,
         walletHighRiskTokens: walletProfile?.highRiskTokens ?? 0,
         walletAgeDays: walletProfile?.walletAgeDays ?? null,
-        graphClusterSize: null,
-        graphClusterScore: null,
-        graphRecursiveFundingDepth: null,
-        graphSharedDeployers: 0,
-        graphHasCircularFunding: false,
-        graphTeamWalletOverlap: 0,
+        graphClusterSize,
+        graphClusterScore,
+        graphRecursiveFundingDepth,
+        graphSharedDeployers,
+        graphHasCircularFunding,
+        graphTeamWalletOverlap: graphSharedDeployers,
       };
 
       const result = engine.generateTokenSignal(signalInput);

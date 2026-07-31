@@ -2,6 +2,98 @@ import { PrismaClient, Prisma } from '@prisma/client';
 import type { Token, DeployerAnalytics } from '@prisma/client';
 import type { ChainName } from '@token-intelligence-ai/blockchain';
 
+// ---------------------------------------------------------------------------
+// Pure aggregation helper — no Prisma dependency.
+// Exported so it can be unit-tested independently of the repository.
+// ---------------------------------------------------------------------------
+
+export interface DeployerAggregateRow {
+  name: string;
+  symbol: string;
+  metadataConfidence: number;
+  b20Confidence: number;
+}
+
+export interface IncomingTokenFields {
+  name: string;
+  symbol: string;
+  metadataConfidence: number;
+  b20Confidence: number;
+}
+
+export interface DeployerAggregateResult {
+  uniqueNames: number;
+  duplicateNames: number;
+  uniqueSymbols: number;
+  duplicateSymbols: number;
+  avgMetadataConfidence: number;
+  avgB20Confidence: number;
+}
+
+/**
+ * Computes uniqueness, duplicate, and average-confidence metrics across a set
+ * of historical token rows plus an optional incoming (not-yet-persisted) token.
+ *
+ * The incoming token is treated as an atomic unit: either all four of its
+ * fields contribute to the result, or none of them do.  This prevents a
+ * partial call from inflating the confidence sum without adjusting the divisor.
+ *
+ * Duplicate counting follows the "excess occurrence" definition:
+ *   duplicates = Σ max(0, occurrences(key) - 1)  for each distinct key
+ * Examples:
+ *   {DOGE:2, PEPE:1} → uniqueNames=2, duplicateNames=1
+ *   {DOGE:3}         → uniqueNames=1, duplicateNames=2
+ */
+export function computeDeployerAggregate(
+  rows: DeployerAggregateRow[],
+  incoming?: IncomingTokenFields,
+): DeployerAggregateResult {
+  const seenNames = new Map<string, number>();
+  const seenSymbols = new Map<string, number>();
+
+  // Seed with incoming token first so the historical loop needs no special-casing.
+  if (incoming !== undefined) {
+    seenNames.set(incoming.name.toLowerCase(), 1);
+    seenSymbols.set(incoming.symbol.toLowerCase(), 1);
+  }
+
+  let totalMetaConf = incoming?.metadataConfidence ?? 0;
+  let totalB20Conf = incoming?.b20Confidence ?? 0;
+
+  for (const row of rows) {
+    const nm = row.name.toLowerCase();
+    seenNames.set(nm, (seenNames.get(nm) ?? 0) + 1);
+
+    const sym = row.symbol.toLowerCase();
+    seenSymbols.set(sym, (seenSymbols.get(sym) ?? 0) + 1);
+
+    totalMetaConf += row.metadataConfidence;
+    totalB20Conf += row.b20Confidence;
+  }
+
+  let duplicateNames = 0;
+  for (const count of seenNames.values()) {
+    if (count > 1) duplicateNames += count - 1;
+  }
+  let duplicateSymbols = 0;
+  for (const count of seenSymbols.values()) {
+    if (count > 1) duplicateSymbols += count - 1;
+  }
+
+  const includedTotal = rows.length + (incoming !== undefined ? 1 : 0);
+
+  return {
+    uniqueNames: seenNames.size,
+    duplicateNames,
+    uniqueSymbols: seenSymbols.size,
+    duplicateSymbols,
+    // Avoid division by zero: only reachable if called with no rows and no
+    // incoming token, in which case 0 is the correct average.
+    avgMetadataConfidence: includedTotal > 0 ? Math.round(totalMetaConf / includedTotal) : 0,
+    avgB20Confidence: includedTotal > 0 ? Math.round(totalB20Conf / includedTotal) : 0,
+  };
+}
+
 export interface CreateTokenInput {
   chain: ChainName;
   chainId: number;
@@ -414,7 +506,18 @@ export class TokenRepository {
 
   async computeDeployerAnalytics(
     wallet: string,
-    chain?: ChainName,
+    options?: {
+      chain?: ChainName;
+      // All four incoming fields must be provided together to fold the not-yet-
+      // persisted token into the aggregation.  Providing a subset is a caller
+      // error: the guard below treats the incoming token as absent unless every
+      // field is present, so a partial call can never silently corrupt averages
+      // or uniqueness counts.
+      incomingName?: string;
+      incomingSymbol?: string;
+      incomingMetadataConfidence?: number;
+      incomingB20Confidence?: number;
+    },
   ): Promise<{
     tokensCreated: number;
     highRiskTokens: number;
@@ -434,17 +537,49 @@ export class TokenRepository {
     const where: Prisma.TokenWhereInput = {
       deployer: wallet.toLowerCase(),
     };
-    if (chain) where.chain = chain;
+    if (options?.chain) where.chain = options.chain;
+
+    // All four fields must be present for the incoming token to be included.
+    // This prevents a caller from accidentally inflating the confidence sum
+    // without also incrementing the divisor (or vice-versa).
+    const includeIncoming =
+      options?.incomingName !== undefined &&
+      options?.incomingSymbol !== undefined &&
+      options?.incomingMetadataConfidence !== undefined &&
+      options?.incomingB20Confidence !== undefined;
 
     const tokens = await this.prisma.token.findMany({
       where,
       orderBy: { discoveredAt: 'asc' },
-      include: {
+      select: {
+        name: true,
+        symbol: true,
+        metadataConfidence: true,
+        b20Confidence: true,
+        discoveredAt: true,
+        blockTimestamp: true,
         analysis: { select: { riskScore: true, riskLevel: true } },
       },
     });
 
     const totalTokens = tokens.length;
+
+    // Build the incoming token descriptor only when all four fields are present.
+    // This treats the incoming token as an atomic unit: either every field
+    // contributes to the aggregation, or none of them do.
+    const incoming: IncomingTokenFields | undefined = includeIncoming
+      ? {
+          name: options!.incomingName!,
+          symbol: options!.incomingSymbol!,
+          metadataConfidence: options!.incomingMetadataConfidence!,
+          b20Confidence: options!.incomingB20Confidence!,
+        }
+      : undefined;
+
+    // Delegate uniqueness, duplicate, and average-confidence computation to the
+    // pure helper so those invariants are tested independently of Prisma.
+    const agg = computeDeployerAggregate(tokens, incoming);
+
     if (totalTokens === 0) {
       return {
         tokensCreated: 0,
@@ -452,14 +587,14 @@ export class TokenRepository {
         mediumRiskTokens: 0,
         lowRiskTokens: 0,
         avgRiskScore: null,
-        avgMetadataConfidence: 0,
-        avgB20Confidence: 0,
+        avgMetadataConfidence: agg.avgMetadataConfidence,
+        avgB20Confidence: agg.avgB20Confidence,
         firstSeen: null,
         lastSeen: null,
-        uniqueSymbols: 0,
-        duplicateSymbols: 0,
-        uniqueNames: 0,
-        duplicateNames: 0,
+        uniqueSymbols: agg.uniqueSymbols,
+        duplicateSymbols: agg.duplicateSymbols,
+        uniqueNames: agg.uniqueNames,
+        duplicateNames: agg.duplicateNames,
         deploymentSpanDays: 0,
       };
     }
@@ -469,30 +604,8 @@ export class TokenRepository {
     let lowRisk = 0;
     let totalRiskScore = 0;
     let riskCount = 0;
-    let totalMetaConf = 0;
-    let totalB20Conf = 0;
-
-    const symbolSet = new Set<string>();
-    const nameSet = new Set<string>();
-    let duplicateSymbolCount = 0;
-    let duplicateNameCount = 0;
-    const seenSymbols = new Map<string, number>();
-    const seenNames = new Map<string, number>();
 
     for (const t of tokens) {
-      totalMetaConf += t.metadataConfidence;
-      totalB20Conf += t.b20Confidence;
-
-      const sym = t.symbol.toLowerCase();
-      const existingSymbol = seenSymbols.get(sym) || 0;
-      seenSymbols.set(sym, existingSymbol + 1);
-      symbolSet.add(sym);
-
-      const nm = t.name.toLowerCase();
-      const existingName = seenNames.get(nm) || 0;
-      seenNames.set(nm, existingName + 1);
-      nameSet.add(nm);
-
       if (t.analysis) {
         totalRiskScore += t.analysis.riskScore;
         riskCount++;
@@ -506,13 +619,6 @@ export class TokenRepository {
       }
     }
 
-    for (const count of seenSymbols.values()) {
-      if (count > 1) duplicateSymbolCount += count - 1;
-    }
-    for (const count of seenNames.values()) {
-      if (count > 1) duplicateNameCount += count - 1;
-    }
-
     const firstSeen = tokens[0].discoveredAt;
     const lastSeen = tokens[tokens.length - 1].discoveredAt;
     const spanMs = lastSeen.getTime() - firstSeen.getTime();
@@ -524,14 +630,14 @@ export class TokenRepository {
       mediumRiskTokens: mediumRisk,
       lowRiskTokens: lowRisk,
       avgRiskScore: riskCount > 0 ? Math.round(totalRiskScore / riskCount) : null,
-      avgMetadataConfidence: Math.round(totalMetaConf / totalTokens),
-      avgB20Confidence: Math.round(totalB20Conf / totalTokens),
+      avgMetadataConfidence: agg.avgMetadataConfidence,
+      avgB20Confidence: agg.avgB20Confidence,
       firstSeen,
       lastSeen,
-      uniqueSymbols: symbolSet.size,
-      duplicateSymbols: duplicateSymbolCount,
-      uniqueNames: nameSet.size,
-      duplicateNames: duplicateNameCount,
+      uniqueSymbols: agg.uniqueSymbols,
+      duplicateSymbols: agg.duplicateSymbols,
+      uniqueNames: agg.uniqueNames,
+      duplicateNames: agg.duplicateNames,
       deploymentSpanDays,
     };
   }
@@ -542,7 +648,7 @@ export class TokenRepository {
     reputationGrade: string,
     chain?: ChainName,
   ): Promise<DeployerAnalytics> {
-    const stats = await this.computeDeployerAnalytics(wallet, chain);
+    const stats = await this.computeDeployerAnalytics(wallet, { chain });
 
     return this.prisma.deployerAnalytics.upsert({
       where: { wallet: wallet.toLowerCase() },

@@ -109,8 +109,17 @@ export async function detectLiquidity(
   _rpc: RpcProvider,
   _address: string,
 ): Promise<{ locked: RiskFactor; buyTax: RiskFactor; sellTax: RiskFactor }> {
+  // Liquidity lock detection requires querying known locker contracts
+  // (Uncx, TrustSwap, PinkLock, etc.) which varies by chain.
+  // Until this is implemented we return neutral / no-penalty factors so that
+  // the stub does not inflate every token's risk score by 20 points.
   return {
-    locked: factor('liquidity_locked', false, 20, 'Liquidity lock status could not be determined'),
+    locked: factor(
+      'liquidity_locked',
+      true,
+      0,
+      'Liquidity lock status pending (not yet implemented)',
+    ),
     buyTax: factor('buy_tax', true, 0, 'Buy tax check pending'),
     sellTax: factor('sell_tax', true, 0, 'Sell tax check pending'),
   };

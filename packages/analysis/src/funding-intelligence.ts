@@ -56,8 +56,14 @@ export function analyzeFunding(
   const classification = classifyFundingSource(fundedBy);
   const fundingTimestamp = firstInbound.timestamp;
 
+  // new Date(0) is the sentinel used when trace_filter returns a result but no
+  // block timestamp is available.  In that case we cannot compute
+  // timeToDeploymentMinutes — treat it as unknown rather than producing a
+  // wildly incorrect large value.
+  const hasRealTimestamp = fundingTimestamp.getTime() > 0;
+
   let timeToDeploymentMinutes: number | null = null;
-  if (input.deployerBlockTimestamp && fundingTimestamp) {
+  if (hasRealTimestamp && input.deployerBlockTimestamp) {
     const diffMs = input.deployerBlockTimestamp.getTime() - fundingTimestamp.getTime();
     timeToDeploymentMinutes = Math.max(0, Math.round((diffMs / (1000 * 60)) * 100) / 100);
   }
@@ -83,7 +89,7 @@ export function analyzeFunding(
     reasons.push('Funded less than 24 hours before deployment');
   }
 
-  const amountWei = BigInt(firstInbound.value);
+  const amountWei = BigInt(firstInbound.value || '0');
   if (amountWei > BigInt(0)) {
     const amountEth = Number(amountWei) / 1e18;
     if (amountEth >= 10) {
@@ -101,7 +107,7 @@ export function analyzeFunding(
     fundedBy,
     fundingTxHash: firstInbound.hash,
     fundingAmount: firstInbound.value,
-    fundingTimestamp,
+    fundingTimestamp: hasRealTimestamp ? fundingTimestamp : null,
     fundingBlock: firstInbound.blockNumber.toString(),
     fundingSourceType: classification.type,
     fundingSourceLabel: classification.source,

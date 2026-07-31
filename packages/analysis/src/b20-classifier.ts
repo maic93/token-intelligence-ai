@@ -29,7 +29,6 @@ export function classifyB20(token: {
   deployer: string;
   metadataConfidence: number;
   blockTimestamp: Date | string;
-  getDeployerB20Count?: () => Promise<number>;
 }): B20Classification {
   let score = 0;
   const reasons: string[] = [];
