@@ -11,7 +11,11 @@ export type {
   TokenWithAnalysis,
   ListB20TokensOptions,
   B20Analytics,
+  DeployerAggregateRow,
+  IncomingTokenFields,
+  DeployerAggregateResult,
 } from './token-repository.js';
+export { computeDeployerAggregate } from './token-repository.js';
 export type {
   WalletProfileData,
   WalletTokenEntry,

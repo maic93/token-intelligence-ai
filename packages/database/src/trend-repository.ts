@@ -2,16 +2,31 @@ import { PrismaClient } from '@prisma/client';
 
 export type TrendPeriod = 'hourly' | 'daily' | 'weekly';
 
+// Always floor to UTC boundaries so bucket assignment is timezone-independent.
+// The previous implementation used setHours/setMinutes (local time), which caused
+// different bucket keys depending on the server's timezone.
 function getPeriodTimestamp(period: TrendPeriod, date: Date = new Date()): Date {
   const d = new Date(date);
-  d.setMinutes(0, 0, 0);
+  d.setUTCMinutes(0, 0, 0);
   if (period === 'hourly') return d;
-  d.setHours(0, 0, 0, 0);
+  d.setUTCHours(0, 0, 0, 0);
   if (period === 'daily') return d;
-  const day = d.getDay();
-  const diff = d.getDate() - day + (day === 0 ? -6 : 1);
-  d.setDate(diff);
+  const day = d.getUTCDay();
+  const diff = d.getUTCDate() - day + (day === 0 ? -6 : 1);
+  d.setUTCDate(diff);
   return d;
+}
+
+// Compute a new running weighted average given the existing average, existing count,
+// and the single new value being added.
+function incrementalAvg(
+  existingAvg: number | null,
+  existingCount: number,
+  newValue: number | null,
+): number | null {
+  if (newValue === null) return existingAvg;
+  if (existingAvg === null || existingCount === 0) return newValue;
+  return (existingAvg * existingCount + newValue) / (existingCount + 1);
 }
 
 export class TrendRepository {
@@ -20,13 +35,13 @@ export class TrendRepository {
   async upsertSnapshot(
     period: TrendPeriod,
     timestamp: Date,
+    deployer: string,
     data: {
       tokensIndexed: number;
       highRiskTokens: number;
       averageRisk: number | null;
       averageMetadataConfidence: number | null;
       averageAIConfidence: number | null;
-      uniqueDeployers: number;
       totalDeployments: number;
       averageSmartMoneyScore?: number | null;
       eliteWallets?: number;
@@ -35,10 +50,70 @@ export class TrendRepository {
     },
   ): Promise<void> {
     const ts = getPeriodTimestamp(period, timestamp);
-    await this.prisma.analyticsSnapshot.upsert({
+
+    // Determine whether this deployer has already contributed to this window.
+    // We track this via a separate lookup rather than blindly incrementing,
+    // so uniqueDeployers is an accurate count of distinct wallets in the window.
+    const existing = await this.prisma.analyticsSnapshot.findUnique({
       where: { period_timestamp: { period, timestamp: ts } },
-      create: { period, timestamp: ts, ...data },
-      update: data,
+    });
+
+    const isNewDeployer =
+      !existing ||
+      !(await this.prisma.deployerTrend.findUnique({
+        where: {
+          wallet_period_timestamp: { wallet: deployer.toLowerCase(), period, timestamp: ts },
+        },
+      }));
+
+    if (!existing) {
+      await this.prisma.analyticsSnapshot.create({
+        data: {
+          period,
+          timestamp: ts,
+          uniqueDeployers: 1,
+          ...data,
+        },
+      });
+      return;
+    }
+
+    const n = existing.tokensIndexed;
+    await this.prisma.analyticsSnapshot.update({
+      where: { period_timestamp: { period, timestamp: ts } },
+      data: {
+        tokensIndexed: existing.tokensIndexed + data.tokensIndexed,
+        highRiskTokens: existing.highRiskTokens + data.highRiskTokens,
+        totalDeployments: existing.totalDeployments + data.totalDeployments,
+        uniqueDeployers: isNewDeployer ? existing.uniqueDeployers + 1 : existing.uniqueDeployers,
+        averageRisk: incrementalAvg(existing.averageRisk, n, data.averageRisk),
+        averageMetadataConfidence: incrementalAvg(
+          existing.averageMetadataConfidence,
+          n,
+          data.averageMetadataConfidence,
+        ),
+        averageAIConfidence: incrementalAvg(
+          existing.averageAIConfidence,
+          n,
+          data.averageAIConfidence,
+        ),
+        averageSmartMoneyScore:
+          data.averageSmartMoneyScore !== undefined
+            ? incrementalAvg(existing.averageSmartMoneyScore, n, data.averageSmartMoneyScore)
+            : existing.averageSmartMoneyScore,
+        eliteWallets:
+          data.eliteWallets !== undefined
+            ? existing.eliteWallets + data.eliteWallets
+            : existing.eliteWallets,
+        professionalWallets:
+          data.professionalWallets !== undefined
+            ? existing.professionalWallets + data.professionalWallets
+            : existing.professionalWallets,
+        dangerousWallets:
+          data.dangerousWallets !== undefined
+            ? existing.dangerousWallets + data.dangerousWallets
+            : existing.dangerousWallets,
+      },
     });
   }
 
@@ -46,18 +121,42 @@ export class TrendRepository {
     category: string,
     period: TrendPeriod,
     timestamp: Date,
+    deployer: string,
     data: {
       tokensIndexed: number;
       averageRisk: number | null;
       averageConfidence: number | null;
-      uniqueDeployers: number;
     },
   ): Promise<void> {
     const ts = getPeriodTimestamp(period, timestamp);
-    await this.prisma.categoryTrend.upsert({
+    const existing = await this.prisma.categoryTrend.findUnique({
       where: { category_period_timestamp: { category, period, timestamp: ts } },
-      create: { category, period, timestamp: ts, ...data },
-      update: data,
+    });
+
+    const isNewDeployer =
+      !existing ||
+      !(await this.prisma.deployerTrend.findUnique({
+        where: {
+          wallet_period_timestamp: { wallet: deployer.toLowerCase(), period, timestamp: ts },
+        },
+      }));
+
+    if (!existing) {
+      await this.prisma.categoryTrend.create({
+        data: { category, period, timestamp: ts, uniqueDeployers: 1, ...data },
+      });
+      return;
+    }
+
+    const n = existing.tokensIndexed;
+    await this.prisma.categoryTrend.update({
+      where: { category_period_timestamp: { category, period, timestamp: ts } },
+      data: {
+        tokensIndexed: existing.tokensIndexed + data.tokensIndexed,
+        uniqueDeployers: isNewDeployer ? existing.uniqueDeployers + 1 : existing.uniqueDeployers,
+        averageRisk: incrementalAvg(existing.averageRisk, n, data.averageRisk),
+        averageConfidence: incrementalAvg(existing.averageConfidence, n, data.averageConfidence),
+      },
     });
   }
 
@@ -65,20 +164,58 @@ export class TrendRepository {
     chain: string,
     period: TrendPeriod,
     timestamp: Date,
+    deployer: string,
     data: {
       tokensIndexed: number;
       averageRisk: number | null;
       averageMetadataConfidence: number | null;
       averageAIConfidence: number | null;
       averageDeployerReputation: number | null;
-      uniqueDeployers: number;
     },
   ): Promise<void> {
     const ts = getPeriodTimestamp(period, timestamp);
-    await this.prisma.chainTrend.upsert({
+    const existing = await this.prisma.chainTrend.findUnique({
       where: { chain_period_timestamp: { chain, period, timestamp: ts } },
-      create: { chain, period, timestamp: ts, ...data },
-      update: data,
+    });
+
+    const isNewDeployer =
+      !existing ||
+      !(await this.prisma.deployerTrend.findUnique({
+        where: {
+          wallet_period_timestamp: { wallet: deployer.toLowerCase(), period, timestamp: ts },
+        },
+      }));
+
+    if (!existing) {
+      await this.prisma.chainTrend.create({
+        data: { chain, period, timestamp: ts, uniqueDeployers: 1, ...data },
+      });
+      return;
+    }
+
+    const n = existing.tokensIndexed;
+    await this.prisma.chainTrend.update({
+      where: { chain_period_timestamp: { chain, period, timestamp: ts } },
+      data: {
+        tokensIndexed: existing.tokensIndexed + data.tokensIndexed,
+        uniqueDeployers: isNewDeployer ? existing.uniqueDeployers + 1 : existing.uniqueDeployers,
+        averageRisk: incrementalAvg(existing.averageRisk, n, data.averageRisk),
+        averageMetadataConfidence: incrementalAvg(
+          existing.averageMetadataConfidence,
+          n,
+          data.averageMetadataConfidence,
+        ),
+        averageAIConfidence: incrementalAvg(
+          existing.averageAIConfidence,
+          n,
+          data.averageAIConfidence,
+        ),
+        averageDeployerReputation: incrementalAvg(
+          existing.averageDeployerReputation,
+          n,
+          data.averageDeployerReputation,
+        ),
+      },
     });
   }
 
@@ -95,10 +232,33 @@ export class TrendRepository {
     },
   ): Promise<void> {
     const ts = getPeriodTimestamp(period, timestamp);
-    await this.prisma.deployerTrend.upsert({
+    const existing = await this.prisma.deployerTrend.findUnique({
       where: { wallet_period_timestamp: { wallet, period, timestamp: ts } },
-      create: { wallet, period, timestamp: ts, ...data },
-      update: data,
+    });
+
+    if (!existing) {
+      await this.prisma.deployerTrend.create({ data: { wallet, period, timestamp: ts, ...data } });
+      return;
+    }
+
+    const n = existing.tokensIndexed;
+    await this.prisma.deployerTrend.update({
+      where: { wallet_period_timestamp: { wallet, period, timestamp: ts } },
+      data: {
+        tokensIndexed: existing.tokensIndexed + data.tokensIndexed,
+        reputation: data.reputation, // always use the latest reputation score
+        averageRisk: incrementalAvg(existing.averageRisk, n, data.averageRisk),
+        averageMetadataConfidence: incrementalAvg(
+          existing.averageMetadataConfidence,
+          n,
+          data.averageMetadataConfidence,
+        ),
+        averageAIConfidence: incrementalAvg(
+          existing.averageAIConfidence,
+          n,
+          data.averageAIConfidence,
+        ),
+      },
     });
   }
 

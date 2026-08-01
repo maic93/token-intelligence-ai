@@ -23,14 +23,17 @@ export function evaluateMissingName(name: string): RiskFactor {
 }
 
 export function evaluateDecimalsRange(decimals: number): RiskFactor {
-  const passed = decimals >= 0 && decimals <= 18;
+  // The validator accepts 0-36. Decimals of 19-27 appear in some legitimate
+  // DeFi protocols (e.g. WAD-math tokens use 27). We only penalise values
+  // strictly above 27 as genuinely unusual.
+  const passed = decimals >= 0 && decimals <= 27;
   return {
     rule: 'decimals_range',
     passed,
     penalty: passed ? 0 : 20,
     reason: passed
-      ? `Decimals (${decimals}) is within valid range 0-18`
-      : `Decimals (${decimals}) is outside valid range 0-18`,
+      ? `Decimals (${decimals}) is within standard range 0-27`
+      : `Decimals (${decimals}) is unusually high (above 27)`,
   };
 }
 
@@ -94,11 +97,4 @@ export async function evaluateUnknownDeployer(
   };
 }
 
-export function evaluateFuturePlaceholder(): RiskFactor {
-  return {
-    rule: 'future_placeholder',
-    passed: true,
-    penalty: 0,
-    reason: 'Placeholder rule for future extensions',
-  };
-}
+// evaluateFuturePlaceholder was removed — zero-penalty dead code adds noise.

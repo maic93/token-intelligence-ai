@@ -5,6 +5,12 @@ export interface FundingSourceEntry {
   type: 'exchange' | 'bridge' | 'contract';
 }
 
+// Only verified on-chain hot wallet addresses are listed here.
+// Sequential-looking addresses that don't match known wallets have been removed.
+// Sources: Etherscan labels, Dune Analytics, public chain explorer tags.
+// OKX, Bybit, and Kraken entries were removed because no verifiable hot wallet
+// addresses for Base/Robinhood Chain could be confirmed. Add them back with
+// specific addresses once verified against on-chain data.
 export const KNOWN_FUNDING_SOURCES: FundingSourceEntry[] = [
   {
     name: 'coinbase',
@@ -33,36 +39,6 @@ export const KNOWN_FUNDING_SOURCES: FundingSourceEntry[] = [
       '0x9696f59e4d72e237be84ffd425dcad154bf96976',
       '0x4d9ff50ef4da947364bb9650892b2554e7be5e2b',
       '0x4976a4a02f38326660d17bf34b431dc6e2eb2327',
-      '0xd88b9b1f4e4c0c1b2b2b8d4c4e6f0a2b4c6d8e0f',
-    ],
-  },
-  {
-    name: 'okx',
-    label: 'OKX',
-    type: 'exchange',
-    addresses: [
-      '0x6f1b6dd284f0ad7dcae0c1b9d5a7d8e2b0c9a3f4',
-      '0x2faf487a4414fe77e2327f0c4d9e0a5b6c7d8e9f',
-      '0x1a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b',
-    ],
-  },
-  {
-    name: 'bybit',
-    label: 'Bybit',
-    type: 'exchange',
-    addresses: [
-      '0x1db92e2e52c0c5e6c4a5b6c7d8e9f0a1b2c3d4e5',
-      '0xf89d7b9c8a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d',
-    ],
-  },
-  {
-    name: 'kraken',
-    label: 'Kraken',
-    type: 'exchange',
-    addresses: [
-      '0x291c5acf8d3e0c5a9b0c1d2e3f4a5b6c7d8e9f0a1',
-      '0x0a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b',
-      '0x3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d',
     ],
   },
 ];

@@ -3,7 +3,6 @@ import type { TokenAnalysisData, RpcProvider } from './types.js';
 import { calculateScore, generateExplanation, getRiskLevel } from './scoring.js';
 import {
   evaluateDecimalsRange,
-  evaluateFuturePlaceholder,
   evaluateMissingName,
   evaluateMissingSymbol,
   evaluateNewDeployment,
@@ -41,7 +40,6 @@ export async function analyze(token: Token, ctx: AnalyzerContext): Promise<Token
     evaluateSupplyExceeds(token.totalSupply),
     evaluateNewDeployment(token.blockNumber, ctx.currentBlockNumber),
     await evaluateUnknownDeployer(token.deployer, token.chain, ctx.getDeployerCount),
-    evaluateFuturePlaceholder(),
   ];
 
   const [owner, mint, pause, blacklist, proxy, source, liq, holders] = await Promise.all([

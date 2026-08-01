@@ -6,7 +6,6 @@ import {
   evaluateSupplyMissing,
   evaluateSupplyExceeds,
   evaluateNewDeployment,
-  evaluateFuturePlaceholder,
 } from '../rules.js';
 
 describe('evaluateMissingSymbol', () => {
@@ -47,16 +46,24 @@ describe('evaluateDecimalsRange', () => {
     expect(evaluateDecimalsRange(18).passed).toBe(true);
   });
 
+  it('passes for 27 decimals (WAD-math DeFi standard)', () => {
+    expect(evaluateDecimalsRange(27).passed).toBe(true);
+  });
+
   it('fails for negative decimals', () => {
     const result = evaluateDecimalsRange(-1);
     expect(result.passed).toBe(false);
     expect(result.penalty).toBe(20);
   });
 
-  it('fails for decimals over 18', () => {
-    const result = evaluateDecimalsRange(19);
+  it('fails for decimals over 27', () => {
+    const result = evaluateDecimalsRange(28);
     expect(result.passed).toBe(false);
     expect(result.penalty).toBe(20);
+  });
+
+  it('passes for 19 decimals (previously wrongly penalised)', () => {
+    expect(evaluateDecimalsRange(19).passed).toBe(true);
   });
 });
 
@@ -116,13 +123,5 @@ describe('evaluateNewDeployment', () => {
   it('passes when block age is exactly 100', () => {
     const result = evaluateNewDeployment(0n, 100n);
     expect(result.passed).toBe(true);
-  });
-});
-
-describe('evaluateFuturePlaceholder', () => {
-  it('always passes with zero penalty', () => {
-    const result = evaluateFuturePlaceholder();
-    expect(result.passed).toBe(true);
-    expect(result.penalty).toBe(0);
   });
 });

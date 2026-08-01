@@ -32,6 +32,7 @@ export interface RpcTransaction {
   from: string;
   to: string | null;
   input: string;
+  value?: string;
   blockNumber: string;
 }
 
@@ -242,8 +243,26 @@ export class RpcClient {
     fromBlock: bigint,
     toBlock: bigint,
   ): Promise<RpcTraceCall[]> {
+    // First attempt: trace_filter (requires archive node with trace API enabled).
+    // Available on Alchemy/QuickNode paid plans with trace support.
+    // NOT available on the public Base RPC (mainnet.base.org).
+    const traceResult = await this.tryTraceFilter(address, fromBlock, toBlock);
+    if (traceResult !== null) return traceResult;
+
+    // Fallback: scan blocks directly using standard eth_getBlockByNumber.
+    // Works on every public RPC endpoint. Bounded to BLOCK_SCAN_WINDOW blocks
+    // so the cost is predictable. Block timestamps are read from block headers,
+    // which fixes the new Date(0) sentinel bug that trace_filter callers had.
+    return this.scanBlocksForInboundTransfers(address, fromBlock, toBlock);
+  }
+
+  private async tryTraceFilter(
+    address: string,
+    fromBlock: bigint,
+    toBlock: bigint,
+  ): Promise<RpcTraceCall[] | null> {
     try {
-      return await this.call<RpcTraceCall[]>(
+      const raw = await this.call<RawTraceResult[]>(
         'trace_filter',
         [
           {
@@ -254,10 +273,126 @@ export class RpcClient {
         ],
         { retry: false },
       );
+      // A successful trace_filter response is always an array (possibly empty).
+      // If the node returned a non-array, it responded with an unsupported-method
+      // error that our call() parsed incorrectly — treat as unavailable.
+      if (!Array.isArray(raw)) return null;
+
+      return raw
+        .filter((r) => r.type === 'call' && r.action?.to && r.action?.from)
+        .map((r) => ({
+          from: r.action.from.toLowerCase(),
+          to: r.action.to!.toLowerCase(),
+          value: r.action.value ?? '0x0',
+          input: r.action.input ?? '0x',
+          hash: r.transactionHash ?? '',
+          blockNumber: BigInt(r.blockNumber ?? 0),
+          // trace_filter does not include block timestamps.
+          // We set a zero sentinel here; scanBlocksForInboundTransfers provides
+          // real timestamps via block headers.  The processor derives
+          // timeToDeploymentMinutes solely from the block timestamp of the
+          // deployment tx, so this sentinel is only consumed when an archive
+          // node supports trace_filter AND the caller needs timeToDeployment.
+          // TODO: fetch block timestamps for trace_filter results when needed.
+          timestamp: new Date(0),
+        }));
     } catch {
-      return [];
+      // Node does not support trace_filter — fall through to block scan.
+      return null;
     }
   }
+
+  // Maximum number of blocks to scan backward from the deployment block.
+  // 7200 blocks ≈ 4 hours at Base's ~2 s block time.  Almost all funded-then-deploy
+  // patterns happen within this window.  Blocks are fetched in parallel batches.
+  private static readonly BLOCK_SCAN_WINDOW = 7200n;
+  private static readonly BLOCK_SCAN_CONCURRENCY = 8;
+
+  private async scanBlocksForInboundTransfers(
+    address: string,
+    fromBlock: bigint,
+    toBlock: bigint,
+  ): Promise<RpcTraceCall[]> {
+    const target = address.toLowerCase();
+    // Clamp scan range to BLOCK_SCAN_WINDOW so we never scan unbounded history.
+    const windowStart =
+      toBlock > RpcClient.BLOCK_SCAN_WINDOW ? toBlock - RpcClient.BLOCK_SCAN_WINDOW : 0n;
+    const scanFrom = fromBlock > windowStart ? fromBlock : windowStart;
+
+    // Build block list from newest to oldest so we find the most-recent funder
+    // first and can short-circuit once a non-zero inbound transfer is found.
+    const blockNumbers: bigint[] = [];
+    for (let b = toBlock; b >= scanFrom; b--) {
+      blockNumbers.push(b);
+    }
+
+    const results: RpcTraceCall[] = [];
+
+    // Process in concurrent batches.
+    for (let i = 0; i < blockNumbers.length; i += RpcClient.BLOCK_SCAN_CONCURRENCY) {
+      const batch = blockNumbers.slice(i, i + RpcClient.BLOCK_SCAN_CONCURRENCY);
+      const blocks = await Promise.allSettled(batch.map((n) => this.getBlock(n)));
+
+      for (const outcome of blocks) {
+        if (outcome.status !== 'fulfilled') continue;
+        const block = outcome.value;
+        const blockTimestamp = new Date(parseInt(block.timestamp, 16) * 1000);
+        const blockNum = BigInt(parseInt(block.number, 16));
+
+        for (const tx of block.transactions) {
+          if (
+            tx.to?.toLowerCase() === target &&
+            tx.value !== undefined &&
+            tx.value !== '0x0' &&
+            tx.value !== '0x'
+          ) {
+            results.push({
+              from: tx.from.toLowerCase(),
+              to: target,
+              value: tx.value,
+              input: tx.input ?? '0x',
+              hash: tx.hash,
+              blockNumber: blockNum,
+              // Real timestamp from block header — no sentinel needed.
+              timestamp: blockTimestamp,
+            });
+          }
+        }
+      }
+
+      // Short-circuit: we found at least one inbound transfer.
+      // analyzeFunding only uses the earliest (by block), which is the first
+      // funding event.  Once we've scanned back past the earliest result we
+      // already have, earlier blocks can't produce an earlier funder.
+      if (results.length > 0) {
+        // Keep scanning until the current batch goes below the earliest result's
+        // block, ensuring we don't miss a funder that arrived slightly earlier.
+        const earliest = results.reduce(
+          (min, r) => (r.blockNumber < min ? r.blockNumber : min),
+          results[0].blockNumber,
+        );
+        const batchMin = batch[batch.length - 1];
+        if (batchMin < earliest) break;
+      }
+    }
+
+    return results;
+  }
+}
+
+// Raw response shape returned by trace_filter / trace_block.
+// Fields are nested inside action; blockNumber is a plain number (not hex).
+interface RawTraceResult {
+  type: string;
+  action: {
+    from: string;
+    to?: string | null;
+    value?: string;
+    input?: string;
+    callType?: string;
+  };
+  blockNumber?: number;
+  transactionHash?: string;
 }
 
 export interface RpcTraceCall {
