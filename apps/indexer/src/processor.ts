@@ -664,12 +664,52 @@ export class BlockProcessor {
 
       if (fundingResult.fundedBy) {
         const clusterProfiles = await this.fundingRepo.getWalletsByFunder(fundingResult.fundedBy);
-        const activeWallets = new Map<string, { wallet: string; fundedBy: string | null }>();
-        activeWallets.set(deployer, { wallet: deployer, fundedBy: fundingResult.fundedBy });
+        const activeWallets = new Map<
+          string,
+          {
+            wallet: string;
+            fundedBy: string | null;
+            chain?: string;
+            amount?: string;
+            timestamp?: Date;
+            txHash?: string;
+            blockNumber?: bigint;
+          }
+        >();
+
+        // Current deployer — use fields directly from fundingResult.
+        activeWallets.set(deployer, {
+          wallet: deployer,
+          fundedBy: fundingResult.fundedBy,
+          chain: this.chain.name,
+          amount: fundingResult.fundingAmount ?? undefined,
+          timestamp: fundingResult.fundingTimestamp ?? undefined,
+          txHash: fundingResult.fundingTxHash ?? undefined,
+          blockNumber: fundingResult.fundingBlock ? BigInt(fundingResult.fundingBlock) : undefined,
+        });
+
+        // Other wallets funded by the same funder — use fields from their profiles.
         for (const p of clusterProfiles) {
-          activeWallets.set(p.wallet, { wallet: p.wallet, fundedBy: p.fundedBy });
+          if (!activeWallets.has(p.wallet)) {
+            activeWallets.set(p.wallet, {
+              wallet: p.wallet,
+              fundedBy: p.fundedBy,
+              chain: this.chain.name,
+              amount: p.fundingAmount ?? undefined,
+              timestamp: p.fundingTimestamp ? new Date(p.fundingTimestamp) : undefined,
+              txHash: p.fundingTxHash ?? undefined,
+              blockNumber: p.fundingBlock ? BigInt(p.fundingBlock) : undefined,
+            });
+          }
         }
-        const graph = await buildFundingGraph(Array.from(activeWallets.values()));
+
+        // Pass walletGraphRepo so buildFundingGraph can persist WalletEdge rows.
+        // Previously repo was omitted, so saveEdge was never called and
+        // wallet_edges remained permanently empty despite funding profiles existing.
+        const graph = await buildFundingGraph(
+          Array.from(activeWallets.values()),
+          this.walletGraphRepo,
+        );
         await this.fundingRepo.upsertCluster(fundingResult.fundedBy, {
           walletCount: graph.nodes.length,
           deployments: graph.edges.length,
