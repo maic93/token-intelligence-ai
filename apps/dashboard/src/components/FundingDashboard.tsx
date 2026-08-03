@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { TrendingUp, DollarSign, Users, Activity, Shield } from 'lucide-react';
+import { useChain } from '../context/ChainContext';
 
 const API_BASE = '/api';
 
@@ -37,6 +38,7 @@ interface ClusterData {
 }
 
 export function FundingDashboard() {
+  const { selectedChain } = useChain();
   const [overview, setOverview] = useState<OverviewData | null>(null);
   const [profiles, setProfiles] = useState<FundingProfile[]>([]);
   const [clusters, setClusters] = useState<ClusterData[]>([]);
@@ -46,13 +48,18 @@ export function FundingDashboard() {
   useEffect(() => {
     async function load() {
       try {
+        const chainQ = selectedChain ? `&chain=${encodeURIComponent(selectedChain)}` : '';
         const url = sourceFilter
-          ? `${API_BASE}/funding?source=${encodeURIComponent(sourceFilter)}&sort=recent&limit=50`
-          : `${API_BASE}/funding?sort=recent&limit=50`;
+          ? `${API_BASE}/funding?source=${encodeURIComponent(sourceFilter)}&sort=recent&limit=50${chainQ}`
+          : `${API_BASE}/funding?sort=recent&limit=50${chainQ}`;
         const [overviewRes, fundingRes, clusterRes] = await Promise.all([
-          fetch(`${API_BASE}/funding/overview`).then((r) => r.json()),
+          fetch(
+            `${API_BASE}/funding/overview${selectedChain ? `?chain=${encodeURIComponent(selectedChain)}` : ''}`,
+          ).then((r) => r.json()),
           fetch(url).then((r) => r.json()),
-          fetch(`${API_BASE}/funding/clusters`).then((r) => r.json()),
+          fetch(
+            `${API_BASE}/funding/clusters${selectedChain ? `?chain=${encodeURIComponent(selectedChain)}` : ''}`,
+          ).then((r) => r.json()),
         ]);
         setOverview(overviewRes.data);
         setProfiles(fundingRes.items ?? []);
@@ -64,7 +71,7 @@ export function FundingDashboard() {
       }
     }
     load();
-  }, [sourceFilter]);
+  }, [sourceFilter, selectedChain]);
 
   if (loading) return <div className="loading">Loading Funding Intelligence...</div>;
 

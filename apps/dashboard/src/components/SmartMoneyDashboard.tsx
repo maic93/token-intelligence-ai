@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { TrendingUp, Shield, Users, Brain, Star, Activity } from 'lucide-react';
 import type { SmartMoneyProfileData } from '../types';
+import { useChain } from '../context/ChainContext';
 
 const API_BASE = '/api';
 
@@ -17,6 +18,7 @@ interface OverviewData {
 }
 
 export function SmartMoneyDashboard() {
+  const { selectedChain } = useChain();
   const [profiles, setProfiles] = useState<SmartMoneyProfileData[]>([]);
   const [overview, setOverview] = useState<OverviewData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -25,12 +27,16 @@ export function SmartMoneyDashboard() {
   useEffect(() => {
     async function load() {
       try {
-        const url = gradeFilter
-          ? `${API_BASE}/smart-money/grade/${encodeURIComponent(gradeFilter)}?limit=50`
-          : `${API_BASE}/smart-money/top`;
+        const chainQ = selectedChain ? `chain=${encodeURIComponent(selectedChain)}` : '';
+        const sep = chainQ ? '&' : '';
+        const baseUrl = gradeFilter
+          ? `${API_BASE}/smart-money/grade/${encodeURIComponent(gradeFilter)}?limit=50${sep}${chainQ}`
+          : `${API_BASE}/smart-money/top${chainQ ? `?${chainQ}` : ''}`;
         const [profilesRes, overviewRes] = await Promise.all([
-          fetch(url).then((r) => r.json()),
-          fetch(`${API_BASE}/smart-money/overview`).then((r) => r.json()),
+          fetch(baseUrl).then((r) => r.json()),
+          fetch(`${API_BASE}/smart-money/overview${chainQ ? `?${chainQ}` : ''}`).then((r) =>
+            r.json(),
+          ),
         ]);
         setProfiles(profilesRes.data);
         setOverview(overviewRes.data);
@@ -40,8 +46,9 @@ export function SmartMoneyDashboard() {
         setLoading(false);
       }
     }
+    setLoading(true);
     load();
-  }, [gradeFilter]);
+  }, [gradeFilter, selectedChain]);
 
   const gradeColors: Record<string, string> = {
     Elite: '#a78bfa',

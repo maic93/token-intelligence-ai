@@ -4,7 +4,7 @@ import { fetchStats } from '../api';
 
 const POLL_INTERVAL = 30_000;
 
-export function useStats(): {
+export function useStats(chain = ''): {
   stats: StatsData | null;
   loading: boolean;
   error: string | null;
@@ -18,7 +18,7 @@ export function useStats(): {
 
     async function load() {
       try {
-        const res = await fetchStats();
+        const res = await fetchStats(chain || undefined);
         if (active) {
           setStats(res.data);
           setError(null);
@@ -32,13 +32,14 @@ export function useStats(): {
       }
     }
 
+    setLoading(true);
     load();
     const interval = setInterval(load, POLL_INTERVAL);
     return () => {
       active = false;
       clearInterval(interval);
     };
-  }, []);
+  }, [chain]);
 
   return { stats, loading, error };
 }

@@ -5,6 +5,7 @@ import {
   loadChainConfig,
   type ChainName,
 } from '@token-intelligence-ai/blockchain';
+import { chainStartBlock } from '@token-intelligence-ai/config';
 import { config } from './config.js';
 import { initWatchPublisher, shutdownWatchPublisher } from './watch-publisher.js';
 import { ChainWorkerManager } from './worker-manager.js';
@@ -50,7 +51,11 @@ async function main(): Promise<void> {
 
   const workerManager = new ChainWorkerManager({
     pollIntervalMs: config.POLL_INTERVAL_MS,
-    startBlock: config.START_BLOCK,
+    // Pass per-chain start blocks so each chain can be backfilled independently.
+    // chainStartBlock falls back to START_BLOCK when no chain-specific override is set.
+    chainStartBlocks: Object.fromEntries(
+      chains.map((c) => [c.name, chainStartBlock(config, c.name)]),
+    ),
     onStatusChange: (chain, oldStatus, newStatus) => {
       log.info('Chain status changed', { chain, from: oldStatus, to: newStatus });
     },

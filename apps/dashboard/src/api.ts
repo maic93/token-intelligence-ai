@@ -72,20 +72,29 @@ export function fetchToken(
   return fetchJson(`${API_BASE}/tokens/${address}?chain=${encodeURIComponent(chain)}`, signal);
 }
 
-export function fetchStats(signal?: AbortSignal): Promise<StatsResponse> {
-  return fetchJson<StatsResponse>(`${API_BASE}/stats`, signal);
+export function fetchStats(chain?: string, signal?: AbortSignal): Promise<StatsResponse> {
+  const search = chain ? `?chain=${encodeURIComponent(chain)}` : '';
+  return fetchJson<StatsResponse>(`${API_BASE}/stats${search}`, signal);
 }
 
 export function fetchChains(signal?: AbortSignal): Promise<ChainsResponse> {
   return fetchJson<ChainsResponse>(`${API_BASE}/chains`, signal);
 }
 
-export function fetchPlatformAnalytics(signal?: AbortSignal): Promise<PlatformAnalyticsResponse> {
-  return fetchJson<PlatformAnalyticsResponse>(`${API_BASE}/platform-analytics`, signal);
+export function fetchPlatformAnalytics(
+  chain?: string,
+  signal?: AbortSignal,
+): Promise<PlatformAnalyticsResponse> {
+  const search = chain ? `?chain=${encodeURIComponent(chain)}` : '';
+  return fetchJson<PlatformAnalyticsResponse>(`${API_BASE}/platform-analytics${search}`, signal);
 }
 
-export function fetchDeployers(signal?: AbortSignal): Promise<DeployerListResponse> {
-  return fetchJson<DeployerListResponse>(`${API_BASE}/deployers`, signal);
+export function fetchDeployers(
+  chain?: string,
+  signal?: AbortSignal,
+): Promise<DeployerListResponse> {
+  const search = chain ? `?chain=${encodeURIComponent(chain)}` : '';
+  return fetchJson<DeployerListResponse>(`${API_BASE}/deployers${search}`, signal);
 }
 
 export function fetchDeployer(
@@ -130,6 +139,7 @@ export function fetchB20Tokens(
     sort?: string;
     q?: string;
     risk?: string;
+    chain?: string;
   },
   signal?: AbortSignal,
 ): Promise<B20ListResponse> {
@@ -138,6 +148,7 @@ export function fetchB20Tokens(
   if (params.limit) search.set('limit', String(params.limit));
   if (params.minConfidence !== undefined) search.set('minConfidence', String(params.minConfidence));
   if (params.sort) search.set('sort', params.sort);
+  if (params.chain) search.set('chain', params.chain);
   return fetchJson<B20ListResponse>(`${API_BASE}/b20?${search.toString()}`, signal);
 }
 

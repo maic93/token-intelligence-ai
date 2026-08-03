@@ -35,6 +35,10 @@ services:
       BASE_RPC_URL: https://mainnet.base.org
       ROBINHOOD_RPC_URL: https://mainnet-rpc.robinhood.org
       ROBINHOOD_WS_URL: wss://mainnet-rpc.robinhood.org/ws
+      # Set these to a recent block number to avoid scanning from genesis.
+      # Leave at 0 to start from the latest block (recommended for new deployments).
+      BASE_START_BLOCK: '0'
+      ROBINHOOD_START_BLOCK: '0'
       ETHEREUM_RPC_URL: https://eth.merkle.io
       POLYGON_RPC_URL: https://polygon-rpc.com
       START_BLOCK: '0'
@@ -63,8 +67,8 @@ services:
       RATE_LIMIT_WINDOW_MS: '60000'
       RATE_LIMIT_MAX: '100'
       BASE_RPC_URL: https://mainnet.base.org
-      ROBINHOOD_RPC_URL: https://mainnet-rpc.robinhood.org
-      ROBINHOOD_WS_URL: wss://mainnet-rpc.robinhood.org/ws
+      ROBINHOOD_RPC_URL: https://rpc.mainnet.chain.robinhood.com
+      ROBINHOOD_WS_URL: wss://rpc.mainnet.chain.robinhood.com/ws
       ETHEREUM_RPC_URL: https://eth.merkle.io
       POLYGON_RPC_URL: https://polygon-rpc.com
     depends_on:

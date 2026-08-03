@@ -4,6 +4,7 @@ import { Users, BarChart3, Shield, TrendingUp, Star } from 'lucide-react';
 import type { DeployerSummaryItem, DeployerOverview } from '../types';
 import { fetchDeployers } from '../api';
 import { shortAddress, timeAgo } from '../utils';
+import { useChain } from '../context/ChainContext';
 import { WalletIntelligence } from './WalletIntelligence';
 
 function gradeColor(grade: string): string {
@@ -50,6 +51,7 @@ function scoreColor(score: number | null): string {
 }
 
 export function DeployersDashboard() {
+  const { selectedChain } = useChain();
   const [topDeployers, setTopDeployers] = useState<DeployerSummaryItem[]>([]);
   const [worstDeployers, setWorstDeployers] = useState<DeployerSummaryItem[]>([]);
   const [overview, setOverview] = useState<DeployerOverview | null>(null);
@@ -60,7 +62,7 @@ export function DeployersDashboard() {
   const loadDeployers = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetchDeployers();
+      const res = await fetchDeployers(selectedChain || undefined);
       setTopDeployers(res.top);
       setWorstDeployers(res.worst);
       setOverview(res.overview);
@@ -68,7 +70,7 @@ export function DeployersDashboard() {
       // ignore
     }
     setLoading(false);
-  }, []);
+  }, [selectedChain]);
 
   useEffect(() => {
     loadDeployers();

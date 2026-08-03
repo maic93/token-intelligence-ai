@@ -3,8 +3,11 @@ import { prisma } from '@token-intelligence-ai/database';
 
 const router: RouterType = Router();
 
-router.get('/', async (_req, res, next) => {
+router.get('/', async (req, res, next) => {
   try {
+    const chain = (req.query.chain as string | undefined) ?? undefined;
+    const chainWhere = chain ? { chain } : {};
+
     const now = new Date();
     const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     const startOfWeek = new Date(startOfDay);
@@ -20,18 +23,21 @@ router.get('/', async (_req, res, next) => {
       analysisData,
       latestTokens,
     ] = await Promise.all([
-      prisma.token.count(),
-      prisma.token.count({ where: { discoveredAt: { gte: startOfDay } } }),
-      prisma.token.count({ where: { discoveredAt: { gte: startOfWeek } } }),
-      prisma.token.count({ where: { discoveredAt: { gte: startOfMonth } } }),
+      prisma.token.count({ where: chainWhere }),
+      prisma.token.count({ where: { discoveredAt: { gte: startOfDay }, ...chainWhere } }),
+      prisma.token.count({ where: { discoveredAt: { gte: startOfWeek }, ...chainWhere } }),
+      prisma.token.count({ where: { discoveredAt: { gte: startOfMonth }, ...chainWhere } }),
       prisma.token.groupBy({
         by: ['chain'],
         _count: { chain: true },
+        ...(chain ? { where: { chain } } : {}),
       }),
       prisma.tokenAnalysis.aggregate({
         _avg: { riskScore: true },
+        ...(chain ? { where: { token: { chain } } } : {}),
       }),
       prisma.token.findMany({
+        where: chainWhere,
         orderBy: { discoveredAt: 'desc' },
         take: 5,
         include: {
@@ -43,11 +49,12 @@ router.get('/', async (_req, res, next) => {
     const riskAgg = await prisma.tokenAnalysis.groupBy({
       by: ['riskLevel'],
       _count: { riskLevel: true },
+      ...(chain ? { where: { token: { chain } } } : {}),
     });
 
     const avgRiskScore = analysisData._avg.riskScore ?? null;
 
-    const topDeployers = await getTopDeployers();
+    const topDeployers = await getTopDeployers(5, chain);
 
     const tokensPerChain = chainCounts.map((c) => ({
       chain: c.chain,
@@ -87,12 +94,16 @@ router.get('/', async (_req, res, next) => {
   }
 });
 
-async function getTopDeployers(limit = 5): Promise<{ deployer: string; count: number }[]> {
+async function getTopDeployers(
+  limit = 5,
+  chain?: string,
+): Promise<{ deployer: string; count: number }[]> {
   const result = await prisma.token.groupBy({
     by: ['deployer'],
     _count: { deployer: true },
     orderBy: { _count: { deployer: 'desc' } },
     take: limit,
+    ...(chain ? { where: { chain } } : {}),
   });
   return result.map((r) => ({ deployer: r.deployer, count: r._count.deployer }));
 }

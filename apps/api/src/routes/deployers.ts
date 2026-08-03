@@ -14,98 +14,94 @@ interface CachedDeployersList {
   timestamp: number;
 }
 
-let cachedTop: CachedDeployersList | null = null;
-let cachedWorst: CachedDeployersList | null = null;
-let cacheTimestamp = 0;
-let inflightDeployersRequest: Promise<{ top: unknown[]; worst: unknown[] }> | null = null;
+interface DeployerCacheEntry {
+  top: CachedDeployersList;
+  worst: CachedDeployersList;
+  overview: unknown;
+}
+
+// Cache keyed by chain string ('' = all chains, 'base', 'robinhood', …).
+// Each key is independently invalidated by TTL so chain switches always see fresh data.
+const deployerCache = new Map<string, DeployerCacheEntry>();
+const inflight = new Map<string, Promise<DeployerCacheEntry>>();
 const CACHE_TTL_MS = 10_000;
 
-function invalidateDeployerCache(): void {
-  cachedTop = null;
-  cachedWorst = null;
-  cacheTimestamp = 0;
+export function invalidateDeployerCache(): void {
+  deployerCache.clear();
+}
+
+async function fetchDeployerData(chain: string): Promise<DeployerCacheEntry> {
+  const existing = inflight.get(chain);
+  if (existing) return existing;
+
+  const chainArg = chain || undefined;
+  const promise = (async (): Promise<DeployerCacheEntry> => {
+    try {
+      const [topDeployers, worstDeployers, overview] = await Promise.all([
+        tokenRepo.listTopDeployers(10, chainArg),
+        tokenRepo.listWorstDeployers(10, chainArg),
+        tokenRepo.getDeployerOverview(chainArg),
+      ]);
+
+      const format = (d: {
+        wallet: string;
+        tokensCreated: number;
+        reputationScore: number;
+        reputationGrade: string;
+        avgRiskScore: number | null;
+        avgMetadataConfidence: number;
+        avgB20Confidence: number;
+        firstSeen: Date | null;
+        lastSeen: Date | null;
+      }) => ({
+        wallet: d.wallet,
+        tokensCreated: d.tokensCreated,
+        reputationScore: d.reputationScore,
+        reputationGrade: d.reputationGrade,
+        avgRiskScore: d.avgRiskScore,
+        avgMetadataConfidence: Math.round(d.avgMetadataConfidence),
+        avgB20Confidence: Math.round(d.avgB20Confidence),
+        firstSeen: d.firstSeen?.toISOString() ?? null,
+        lastSeen: d.lastSeen?.toISOString() ?? null,
+      });
+
+      const ts = Date.now();
+      const entry: DeployerCacheEntry = {
+        top: { data: topDeployers.map(format), timestamp: ts },
+        worst: { data: worstDeployers.map(format), timestamp: ts },
+        overview,
+      };
+      deployerCache.set(chain, entry);
+      return entry;
+    } finally {
+      inflight.delete(chain);
+    }
+  })();
+
+  inflight.set(chain, promise);
+  return promise;
 }
 
 router.get('/', async (req, res, next) => {
   try {
-    const now = Date.now();
-    if (cachedTop && now - cacheTimestamp < CACHE_TTL_MS) {
-      res.json({ top: cachedTop.data, worst: cachedWorst?.data ?? [] });
+    const rawChain = req.query.chain as string | undefined;
+    const chain = rawChain ?? '';
+
+    const hit = deployerCache.get(chain);
+    if (hit && Date.now() - hit.top.timestamp < CACHE_TTL_MS) {
+      res.json({
+        top: hit.top.data,
+        worst: hit.worst.data,
+        overview: hit.overview,
+      });
       return;
     }
 
-    // Coalesce concurrent cache-miss requests into one DB fetch.
-    if (!inflightDeployersRequest) {
-      inflightDeployersRequest = (async () => {
-        try {
-          const [topDeployers, worstDeployers, overview] = await Promise.all([
-            tokenRepo.listTopDeployers(10),
-            tokenRepo.listWorstDeployers(10),
-            tokenRepo.getDeployerOverview(),
-          ]);
-
-          const format = (d: {
-            wallet: string;
-            tokensCreated: number;
-            reputationScore: number;
-            reputationGrade: string;
-            avgRiskScore: number | null;
-            avgMetadataConfidence: number;
-            avgB20Confidence: number;
-            firstSeen: Date | null;
-            lastSeen: Date | null;
-          }) => ({
-            wallet: d.wallet,
-            tokensCreated: d.tokensCreated,
-            reputationScore: d.reputationScore,
-            reputationGrade: d.reputationGrade,
-            avgRiskScore: d.avgRiskScore,
-            avgMetadataConfidence: Math.round(d.avgMetadataConfidence),
-            avgB20Confidence: Math.round(d.avgB20Confidence),
-            firstSeen: d.firstSeen?.toISOString() ?? null,
-            lastSeen: d.lastSeen?.toISOString() ?? null,
-          });
-
-          const topData = topDeployers.map(format);
-          const worstData = worstDeployers.map(format);
-          const ts = Date.now();
-
-          cachedTop = { data: topData, timestamp: ts };
-          cachedWorst = { data: worstData, timestamp: ts };
-          cacheTimestamp = ts;
-
-          return {
-            top: topData,
-            worst: worstData,
-            overview,
-          };
-        } finally {
-          inflightDeployersRequest = null;
-        }
-      })();
-    }
-
-    const result = await inflightDeployersRequest;
-    const {
-      top: topData,
-      worst: worstData,
-      overview,
-    } = result as {
-      top: unknown[];
-      worst: unknown[];
-      overview: Awaited<ReturnType<typeof tokenRepo.getDeployerOverview>>;
-    };
-
+    const entry = await fetchDeployerData(chain);
     res.json({
-      top: topData,
-      worst: worstData,
-      overview: {
-        averageCreatorReputation: overview.averageCreatorReputation,
-        worstCreator: overview.worstCreator,
-        bestCreator: overview.bestCreator,
-        repeatDeployers: overview.repeatDeployers,
-        totalDeployers: overview.totalDeployers,
-      },
+      top: entry.top.data,
+      worst: entry.worst.data,
+      overview: entry.overview,
     });
   } catch (error) {
     next(error);
@@ -213,4 +209,4 @@ router.get('/:address', async (req, res, next) => {
   }
 });
 
-export { router as deployersRouter, invalidateDeployerCache };
+export { router as deployersRouter };

@@ -13,57 +13,63 @@ interface StatsData {
   updatedAt: string;
 }
 
-let cachedStats: StatsData | null = null;
-let cacheTimestamp = 0;
-let inflightRequest: Promise<StatsData> | null = null;
+// Per-chain cache keyed by chain name ('base', 'robinhood', or '' for all).
+const cache = new Map<string, { data: StatsData; ts: number }>();
+const inflight = new Map<string, Promise<StatsData>>();
 const CACHE_TTL_MS = 10_000;
 
 export function invalidateStatsCache(): void {
-  cachedStats = null;
-  cacheTimestamp = 0;
+  cache.clear();
 }
 
-async function fetchStats(): Promise<StatsData> {
-  // Coalesce concurrent requests: if a DB fetch is already in flight, all
-  // callers share the same promise rather than each firing their own query.
-  if (inflightRequest) return inflightRequest;
+async function fetchStatsForChain(chain: string): Promise<StatsData> {
+  const existing = inflight.get(chain);
+  if (existing) return existing;
 
-  inflightRequest = (async () => {
+  const promise = (async (): Promise<StatsData> => {
     try {
       const [totalTokens, recentTokens, chainCounts, deployers, cursors] = await Promise.all([
-        tokenRepo.getTokenCount(),
-        tokenRepo.getRecentTokenCount(24),
-        tokenRepo.getChainCounts(),
-        tokenRepo.getUniqueDeployersCount(),
+        tokenRepo.getTokenCount(chain || undefined),
+        tokenRepo.getRecentTokenCount(24, chain || undefined),
+        chain ? Promise.resolve([{ chain, count: 0 }]) : tokenRepo.getChainCounts(),
+        tokenRepo.getUniqueDeployersCount(chain || undefined),
         tokenRepo.getLatestCursors(),
       ]);
 
-      cachedStats = {
+      // For per-chain view the placeholder count is replaced with the real totalTokens
+      // already fetched above — no second DB call needed.
+      const chainCountResult = chain ? [{ chain, count: totalTokens }] : chainCounts;
+
+      const data: StatsData = {
         totalTokens,
         recentTokens24h: recentTokens,
         uniqueDeployers: deployers,
-        chains: chainCounts,
-        cursors: cursors.map((c) => ({ chain: c.chain, blockNumber: c.blockNumber.toString() })),
+        chains: chainCountResult,
+        cursors: cursors
+          .filter((c) => !chain || c.chain === chain)
+          .map((c) => ({ chain: c.chain, blockNumber: c.blockNumber.toString() })),
         updatedAt: new Date().toISOString(),
       };
-      cacheTimestamp = Date.now();
-      return cachedStats;
+      cache.set(chain, { data, ts: Date.now() });
+      return data;
     } finally {
-      inflightRequest = null;
+      inflight.delete(chain);
     }
   })();
 
-  return inflightRequest;
+  inflight.set(chain, promise);
+  return promise;
 }
 
-router.get('/', async (_req, res, next) => {
+router.get('/', async (req, res, next) => {
   try {
-    const now = Date.now();
-    if (cachedStats && now - cacheTimestamp < CACHE_TTL_MS) {
-      res.json({ data: cachedStats });
+    const chain = (req.query.chain as string | undefined) ?? '';
+    const hit = cache.get(chain);
+    if (hit && Date.now() - hit.ts < CACHE_TTL_MS) {
+      res.json({ data: hit.data });
       return;
     }
-    const data = await fetchStats();
+    const data = await fetchStatsForChain(chain);
     res.json({ data });
   } catch (error) {
     next(error);
