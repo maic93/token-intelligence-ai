@@ -1,6 +1,7 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { motion } from 'framer-motion';
 import { useTokens } from '../hooks/useTokens';
+import { useChain } from '../context/ChainContext';
 import { TokenCard } from './TokenCard';
 import { LoadingSkeleton } from './LoadingSkeleton';
 
@@ -9,14 +10,8 @@ interface FilterOption {
   value: string;
 }
 
-const chainOptions: FilterOption[] = [
-  { label: 'All Chains', value: '' },
-  { label: 'Base', value: 'base' },
-  { label: 'Ethereum', value: 'ethereum' },
-  { label: 'Polygon', value: 'polygon' },
-  { label: 'Robinhood', value: 'robinhood' },
-];
-
+// Chain options are derived from context at runtime so they always reflect
+// the currently enabled chains. The static list here is the fallback.
 const riskOptions: FilterOption[] = [
   { label: 'All Risk', value: '' },
   { label: 'Safe', value: 'SAFE' },
@@ -66,8 +61,35 @@ export function TokenGrid({
   isWatched?: (chain: string, address: string) => boolean;
   onToggleWatch?: (chain: string, address: string) => void;
 }) {
+  const { selectedChain, availableChains } = useChain();
+  // Seed useTokens with the current global chain so the initial fetch is already
+  // filtered correctly — no sync effect fires on mount when the value matches.
   const { tokens, loading, error, total, hasMore, filters, updateFilter, loadMore, clearFilters } =
-    useTokens();
+    useTokens(selectedChain);
+
+  // When the global chain changes AFTER mount, propagate to the local filter.
+  // Using a ref so the effect dep array contains only selectedChain — not updateFilter.
+  const updateFilterRef = useRef(updateFilter);
+  updateFilterRef.current = updateFilter;
+  const prevChainRef = useRef(selectedChain);
+
+  useEffect(() => {
+    // Only call updateFilter when the chain genuinely changed — skip the mount call
+    // where prevChain === selectedChain (already initialised correctly above).
+    if (prevChainRef.current !== selectedChain) {
+      prevChainRef.current = selectedChain;
+      updateFilterRef.current('chain', selectedChain);
+    }
+  }, [selectedChain]);
+
+  // Build chain options from context so they update when new chains are added.
+  const chainOptions: FilterOption[] = useMemo(
+    () => [
+      { label: 'All Chains', value: '' },
+      ...availableChains.map((c) => ({ label: c.displayName, value: c.name })),
+    ],
+    [availableChains],
+  );
 
   const hasActiveFilters = useMemo(() => Object.values(filters).some((v) => v !== ''), [filters]);
 
@@ -83,6 +105,7 @@ export function TokenGrid({
       </div>
 
       <div className="token-grid-controls">
+        {/* Per-view chain pill: seeds from global context, allows local override to "All Chains" */}
         <PillSelect
           options={chainOptions}
           value={filters.chain}

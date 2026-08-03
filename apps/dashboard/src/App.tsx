@@ -3,6 +3,7 @@ import { AnimatePresence } from 'framer-motion';
 import type { TokenData, AlertMessage } from './types';
 import { useWebSocket } from './hooks/useWebSocket';
 import { useWatchlist } from './hooks/useWatchlist';
+import { ChainProvider } from './context/ChainContext';
 import { Sidebar } from './components/Sidebar';
 import { TopNav } from './components/TopNav';
 import { HeroSection } from './components/HeroSection';
@@ -40,14 +41,13 @@ function parseHash(): { view: 'main' } | { view: 'analytics'; chain: string; add
   return { view: 'main' };
 }
 
-export default function App() {
+function App() {
   const [route, setRoute] = useState(parseHash);
   const [newKeys, setNewKeys] = useState<Set<string>>(new Set());
   const [liveTokens, setLiveTokens] = useState<TokenData[]>([]);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [activeView, setActiveView] = useState('dashboard');
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedChain, setSelectedChain] = useState('');
   const newTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
   const {
@@ -160,8 +160,6 @@ export default function App() {
             onMenuToggle={() => setSidebarOpen((p) => !p)}
             searchQuery={searchQuery}
             onSearchChange={setSearchQuery}
-            selectedChain={selectedChain}
-            onChainChange={setSelectedChain}
           />
           <main className="main-content">
             <AnalyticsPage
@@ -192,8 +190,6 @@ export default function App() {
           onMenuToggle={() => setSidebarOpen((p) => !p)}
           searchQuery={searchQuery}
           onSearchChange={setSearchQuery}
-          selectedChain={selectedChain}
-          onChainChange={setSelectedChain}
           unreadCount={unreadCount}
           onBellClick={() => markAllSeen()}
         />
@@ -309,5 +305,13 @@ export default function App() {
         </div>
       </div>
     </div>
+  );
+}
+
+export default function AppWithProvider() {
+  return (
+    <ChainProvider>
+      <App />
+    </ChainProvider>
   );
 }

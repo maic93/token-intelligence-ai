@@ -26,7 +26,7 @@ export class ChainWorkerManager {
   private workers: Map<string, WorkerHandle> = new Map();
   private healthMonitor: ChainHealthMonitor;
   private pollIntervalMs: number;
-  private startBlock: number;
+  private chainStartBlocks: Record<string, number>;
   private onStatusChange?: (
     chain: string,
     oldStatus: HealthStatus,
@@ -35,11 +35,11 @@ export class ChainWorkerManager {
 
   constructor(opts: {
     pollIntervalMs: number;
-    startBlock: number;
+    chainStartBlocks: Record<string, number>;
     onStatusChange?: (chain: string, oldStatus: HealthStatus, newStatus: HealthStatus) => void;
   }) {
     this.pollIntervalMs = opts.pollIntervalMs;
-    this.startBlock = opts.startBlock;
+    this.chainStartBlocks = opts.chainStartBlocks;
     this.onStatusChange = opts.onStatusChange;
     this.healthMonitor = new ChainHealthMonitor(createLogger('chain-health'), this.onStatusChange);
   }
@@ -89,7 +89,7 @@ export class ChainWorkerManager {
         chain: chain.name,
         chainId: chain.chainId,
         rpcUrl: chain.rpcUrl,
-        startBlock: this.startBlock,
+        startBlock: this.chainStartBlocks[chain.name] ?? 0,
         pollIntervalMs: this.pollIntervalMs,
         currentBlock: cursor.toString(),
       });
@@ -185,7 +185,8 @@ export class ChainWorkerManager {
     const lastBlock = await repo.getLastProcessedBlock(chain.name);
     if (lastBlock !== null) return lastBlock;
 
-    if (this.startBlock > 0) return BigInt(this.startBlock);
+    const configuredStart = this.chainStartBlocks[chain.name] ?? 0;
+    if (configuredStart > 0) return BigInt(configuredStart);
 
     const latest = await rpc.getLatestBlockNumber();
     const nearLive = latest - 5n;

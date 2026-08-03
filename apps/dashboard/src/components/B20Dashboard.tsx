@@ -1,9 +1,10 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { motion } from 'framer-motion';
 import { BarChart3, Shield, Zap, Clock, Copy, ExternalLink, Check, X } from 'lucide-react';
 import type { B20TokenData, B20AnalyticsData } from '../types';
 import { fetchB20Tokens } from '../api';
 import { explorerUrl, shortAddress, timeAgo } from '../utils';
+import { useChain } from '../context/ChainContext';
 
 function b20Color(confidence: number): string {
   if (confidence >= 90) return '#4ade80';
@@ -34,6 +35,7 @@ const SORT_OPTIONS = [
 ];
 
 export function B20Dashboard() {
+  const { selectedChain } = useChain();
   const [tokens, setTokens] = useState<B20TokenData[]>([]);
   const [analytics, setAnalytics] = useState<B20AnalyticsData | null>(null);
   const [page, setPage] = useState(1);
@@ -45,29 +47,50 @@ export function B20Dashboard() {
   const [selectedToken, setSelectedToken] = useState<B20TokenData | null>(null);
   const [copiedAddress, setCopiedAddress] = useState('');
 
-  const loadTokens = useCallback(
-    async (p: number) => {
-      setLoading(true);
-      try {
-        const res = await fetchB20Tokens({ page: p, limit: 20, sort, minConfidence });
-        setTokens(res.data);
-        setAnalytics(res.analytics);
-      } catch {
-        // ignore
-      }
-      setLoading(false);
-    },
-    [sort, minConfidence],
-  );
+  // loadTokens closes over every fetch parameter including page.
+  // One useEffect keyed on loadTokens is the single trigger — no coordination needed.
+  // Any change to page, sort, minConfidence, or selectedChain produces a new loadTokens
+  // identity → the effect fires exactly once → exactly one request.
+  const loadTokens = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await fetchB20Tokens({
+        page,
+        limit: 20,
+        sort,
+        minConfidence,
+        chain: selectedChain || undefined,
+      });
+      setTokens(res.data);
+      setAnalytics(res.analytics);
+    } catch {
+      // ignore
+    }
+    setLoading(false);
+  }, [page, sort, minConfidence, selectedChain]);
 
   useEffect(() => {
-    loadTokens(1);
-    setPage(1);
+    loadTokens();
   }, [loadTokens]);
 
+  // When a non-page filter changes, reset to page 1.
+  // If page is already 1, loadTokens already has the new identity (filter is in its
+  // dep array) so the effect above handles it without an additional setPage call.
+  const prevSortRef = useRef(sort);
+  const prevConfidenceRef = useRef(minConfidence);
+  const prevChainRef = useRef(selectedChain);
   useEffect(() => {
-    loadTokens(page);
-  }, [page, loadTokens]);
+    const filterChanged =
+      prevSortRef.current !== sort ||
+      prevConfidenceRef.current !== minConfidence ||
+      prevChainRef.current !== selectedChain;
+    prevSortRef.current = sort;
+    prevConfidenceRef.current = minConfidence;
+    prevChainRef.current = selectedChain;
+    if (filterChanged && page !== 1) {
+      setPage(1);
+    }
+  }, [sort, minConfidence, selectedChain, page]);
 
   const filteredTokens = tokens
     .filter((t) => {

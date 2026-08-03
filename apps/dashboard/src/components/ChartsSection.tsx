@@ -1,8 +1,10 @@
 import { useState, useEffect, useMemo } from 'react';
 import type { PlatformAnalyticsData } from '../types';
 import { fetchPlatformAnalytics } from '../api';
+import { useChain } from '../context/ChainContext';
 
 export function ChartsSection() {
+  const { selectedChain } = useChain();
   const [data, setData] = useState<PlatformAnalyticsData | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -10,7 +12,7 @@ export function ChartsSection() {
     let active = true;
     async function load() {
       try {
-        const res = await fetchPlatformAnalytics();
+        const res = await fetchPlatformAnalytics(selectedChain || undefined);
         if (active) setData(res.data);
       } catch {
         // ignore
@@ -24,7 +26,7 @@ export function ChartsSection() {
       active = false;
       clearInterval(interval);
     };
-  }, []);
+  }, [selectedChain]);
 
   const [ChartComponents, setChartComponents] = useState<{
     BarChart: typeof import('recharts').BarChart;

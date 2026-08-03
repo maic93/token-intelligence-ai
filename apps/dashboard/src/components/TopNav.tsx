@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback } from 'react';
 import { motion } from 'framer-motion';
 import { Menu, Search, X, ExternalLink, Sun, Bell, Globe } from 'lucide-react';
+import { useChain } from '../context/ChainContext';
 
 interface TopNavProps {
   connected: boolean;
@@ -9,8 +10,6 @@ interface TopNavProps {
   onSearchChange: (q: string) => void;
   unreadCount?: number;
   onBellClick?: () => void;
-  selectedChain?: string;
-  onChainChange?: (chain: string) => void;
 }
 
 export function TopNav({
@@ -20,20 +19,9 @@ export function TopNav({
   onSearchChange,
   unreadCount = 0,
   onBellClick,
-  selectedChain = '',
-  onChainChange,
 }: TopNavProps) {
   const handleClear = useCallback(() => onSearchChange(''), [onSearchChange]);
-  const [chains, setChains] = useState<{ name: string; displayName: string }[]>([]);
-
-  useEffect(() => {
-    fetch('/api/chains')
-      .then((r) => r.json())
-      .then((res) =>
-        setChains((res.data?.chains ?? []).filter((c: { enabled: boolean }) => c.enabled)),
-      )
-      .catch(() => {});
-  }, []);
+  const { selectedChain, setSelectedChain, availableChains } = useChain();
 
   return (
     <header className="top-nav">
@@ -50,9 +38,9 @@ export function TopNav({
       <div className="top-nav-center">
         <div className="chain-selector-nav">
           <Globe size={14} />
-          <select value={selectedChain} onChange={(e) => onChainChange?.(e.target.value)}>
+          <select value={selectedChain} onChange={(e) => setSelectedChain(e.target.value)}>
             <option value="">All Chains</option>
-            {chains.map((c) => (
+            {availableChains.map((c) => (
               <option key={c.name} value={c.name}>
                 {c.displayName}
               </option>

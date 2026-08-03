@@ -420,14 +420,19 @@ export class TokenRepository {
     return cursor?.blockNumber ?? null;
   }
 
-  async getTokenCount(): Promise<number> {
-    return this.prisma.token.count();
+  async getTokenCount(chain?: string): Promise<number> {
+    return this.prisma.token.count({
+      where: chain ? { chain } : undefined,
+    });
   }
 
-  async getRecentTokenCount(hours: number): Promise<number> {
+  async getRecentTokenCount(hours: number, chain?: string): Promise<number> {
     const since = new Date(Date.now() - hours * 60 * 60 * 1000);
     return this.prisma.token.count({
-      where: { discoveredAt: { gte: since } },
+      where: {
+        discoveredAt: { gte: since },
+        ...(chain ? { chain } : {}),
+      },
     });
   }
 
@@ -439,8 +444,9 @@ export class TokenRepository {
     return result.map((r) => ({ chain: r.chain, count: r._count.chain }));
   }
 
-  async getUniqueDeployersCount(): Promise<number> {
+  async getUniqueDeployersCount(chain?: string): Promise<number> {
     const result = await this.prisma.token.findMany({
+      where: chain ? { chain } : undefined,
       select: { deployer: true },
       distinct: ['deployer'],
     });
@@ -684,30 +690,74 @@ export class TokenRepository {
     });
   }
 
-  async listTopDeployers(limit = 10): Promise<DeployerAnalytics[]> {
+  async listTopDeployers(limit = 10, chain?: string): Promise<DeployerAnalytics[]> {
+    if (!chain) {
+      return this.prisma.deployerAnalytics.findMany({
+        orderBy: { reputationScore: 'desc' },
+        take: limit,
+      });
+    }
+    // Filter to deployers who have tokens on the requested chain, then order by reputation.
+    const wallets = await this.prisma.token.findMany({
+      where: { chain },
+      select: { deployer: true },
+      distinct: ['deployer'],
+    });
+    const walletSet = wallets.map((w) => w.deployer);
     return this.prisma.deployerAnalytics.findMany({
+      where: { wallet: { in: walletSet } },
       orderBy: { reputationScore: 'desc' },
       take: limit,
     });
   }
 
-  async listWorstDeployers(limit = 10): Promise<DeployerAnalytics[]> {
+  async listWorstDeployers(limit = 10, chain?: string): Promise<DeployerAnalytics[]> {
+    if (!chain) {
+      return this.prisma.deployerAnalytics.findMany({
+        orderBy: { reputationScore: 'asc' },
+        take: limit,
+      });
+    }
+    const wallets = await this.prisma.token.findMany({
+      where: { chain },
+      select: { deployer: true },
+      distinct: ['deployer'],
+    });
+    const walletSet = wallets.map((w) => w.deployer);
     return this.prisma.deployerAnalytics.findMany({
+      where: { wallet: { in: walletSet } },
       orderBy: { reputationScore: 'asc' },
       take: limit,
     });
   }
 
-  async getDeployerOverview(): Promise<{
+  async getDeployerOverview(chain?: string): Promise<{
     averageCreatorReputation: number;
     worstCreator: { wallet: string; score: number } | null;
     bestCreator: { wallet: string; score: number } | null;
     repeatDeployers: number;
     totalDeployers: number;
   }> {
-    const all = await this.prisma.deployerAnalytics.findMany({
-      select: { wallet: true, reputationScore: true },
-    });
+    let allQuery: Promise<{ wallet: string; reputationScore: number }[]>;
+
+    if (chain) {
+      const wallets = await this.prisma.token.findMany({
+        where: { chain },
+        select: { deployer: true },
+        distinct: ['deployer'],
+      });
+      const walletSet = wallets.map((w) => w.deployer);
+      allQuery = this.prisma.deployerAnalytics.findMany({
+        where: { wallet: { in: walletSet } },
+        select: { wallet: true, reputationScore: true },
+      });
+    } else {
+      allQuery = this.prisma.deployerAnalytics.findMany({
+        select: { wallet: true, reputationScore: true },
+      });
+    }
+
+    const all = await allQuery;
 
     if (all.length === 0) {
       return {

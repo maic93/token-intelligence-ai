@@ -16,7 +16,7 @@ export interface TokenFilters {
 
 const DEBOUNCE_MS = 300;
 
-export function useTokens() {
+export function useTokens(initialChain = '') {
   const [tokens, setTokens] = useState<TokenData[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -25,7 +25,7 @@ export function useTokens() {
   const [hasMore, setHasMore] = useState(false);
   const [filters, setFilters] = useState<TokenFilters>({
     q: '',
-    chain: '',
+    chain: initialChain,
     risk: '',
     sort: '',
     deployer: '',

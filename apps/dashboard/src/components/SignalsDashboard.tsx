@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useRef } from 'react';
+import { useChain } from '../context/ChainContext';
 import {
   AlertTriangle,
   Shield,
@@ -78,6 +79,7 @@ interface Filters {
 }
 
 export function SignalsDashboard() {
+  const { selectedChain } = useChain();
   const [signals, setSignals] = useState<SignalItem[]>([]);
   const [stats, setStats] = useState<SignalStats | null>(null);
   const [loading, setLoading] = useState(true);
@@ -85,13 +87,24 @@ export function SignalsDashboard() {
   const [filters, setFilters] = useState<Filters>({
     rating: '',
     signal: '',
-    chain: '',
+    chain: selectedChain,
     category: '',
     minConfidence: '',
     maxRisk: '',
     minOpportunity: '',
     search: '',
   });
+
+  // When the global chain changes, update the local chain filter AND reset page
+  // in one synchronous state batch so only a single fetch fires.
+  const prevChainRef = useRef(selectedChain);
+  useEffect(() => {
+    if (prevChainRef.current === selectedChain) return;
+    prevChainRef.current = selectedChain;
+    // Batch: update filters and page together so the fetch effect only runs once.
+    setFilters((prev) => ({ ...prev, chain: selectedChain }));
+    setPage(1);
+  }, [selectedChain]);
 
   useEffect(() => {
     async function load() {

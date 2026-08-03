@@ -1,9 +1,11 @@
 import { useStats } from '../hooks/useStats';
+import { useChain } from '../context/ChainContext';
 import { StatCard } from './StatCard';
 import { Database, Clock, Users, Layers } from 'lucide-react';
 
 export function StatsSection() {
-  const { stats, loading } = useStats();
+  const { selectedChain } = useChain();
+  const { stats, loading } = useStats(selectedChain);
 
   const cards = [
     {

@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import { fetchPlatformAnalytics, fetchDeployers } from '../api';
 import { shortAddress } from '../utils';
+import { useChain } from '../context/ChainContext';
 import { Database, Shield, TrendingUp, Calendar, BarChart3, User, Star, Users } from 'lucide-react';
 
 interface AnalyticsCard {
@@ -12,6 +13,7 @@ interface AnalyticsCard {
 }
 
 export function AnalyticsCards() {
+  const { selectedChain } = useChain();
   const [data, setData] = useState<
     Awaited<ReturnType<typeof fetchPlatformAnalytics>>['data'] | null
   >(null);
@@ -27,7 +29,10 @@ export function AnalyticsCards() {
     let active = true;
     async function load() {
       try {
-        const [platRes, depRes] = await Promise.all([fetchPlatformAnalytics(), fetchDeployers()]);
+        const [platRes, depRes] = await Promise.all([
+          fetchPlatformAnalytics(selectedChain || undefined),
+          fetchDeployers(selectedChain || undefined),
+        ]);
         if (active) {
           setData(platRes.data);
           setDeployerOverview(depRes.overview);
@@ -38,13 +43,14 @@ export function AnalyticsCards() {
         if (active) setLoading(false);
       }
     }
+    setLoading(true);
     load();
     const interval = setInterval(load, 30_000);
     return () => {
       active = false;
       clearInterval(interval);
     };
-  }, []);
+  }, [selectedChain]);
 
   if (loading && !data) {
     return (
